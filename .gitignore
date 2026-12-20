@@ -5,9 +5,12 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
 
 # Virtual environments
 .venv
 
-# Generated pattern sheets
+# Generated pattern sheets and documentation site
 /demo.svg
+/examples/output/
+/site/

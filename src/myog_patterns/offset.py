@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .curves import Biarc, CircularArc, Curve, Line, Parabola
+from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola
 from .geometry import (
     cross,
     dot,
@@ -58,18 +58,10 @@ def offset_curve(curve: Curve, allowance: float, side_sign: float, tol: float) -
             )
         pts = sample_arc(curve.center, new_radius, curve.start_angle, curve.sweep, tol)
         return OffsetCurve(pts, curve.start_tangent(), curve.end_tangent(), new_radius * abs(curve.sweep))
-    if isinstance(curve, Parabola):
+    if isinstance(curve, (Parabola, Catenary)):
         if a <= 1e-12:
             return OffsetCurve(curve.points.copy(), curve.start_tangent(), curve.end_tangent(), curve.length)
-        n = len(curve.points) - 1
-        t = np.linspace(0.0, 1.0, n + 1)
-        v = curve.p1 - curve.p0
-        chord = norm(v)
-        u = v / chord
-        n_left = left_normal(u)
-        deriv = v[None, :] + (4.0 * curve.sag * (1.0 - 2.0 * t))[:, None] * n_left[None, :]
-        deriv_len = np.linalg.norm(deriv, axis=1)
-        tangent = deriv / deriv_len[:, None]
+        tangent = curve.unit_tangents()
         normals = np.column_stack([tangent[:, 1], -tangent[:, 0]]) * side_sign
         pts = curve.points + normals * a
         length = float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1)))

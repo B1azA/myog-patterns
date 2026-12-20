@@ -1,0 +1,16 @@
+# Examples
+
+Each script is self-contained and writes its SVG into `examples/output/`.
+Run any of them with `uv run python examples/<script>.py` from the repository root.
+
+| Script | What it shows |
+| --- | --- |
+| `demo.py` | Overview: bag panel, biarc flap, rounded pouch, tangent-arc arch |
+| `01_bag_panel_notches.py` | Line, parabola, rounded corner, notches (in connections and with `add_notch`) |
+| `02_join_styles.py` | Cut-line corner styles: miter, bevel, round; allowance step 0 -> 10 mm |
+| `03_rounded_corners.py` | Rounding all corners of a pouch and a concave notch corner by radius |
+| `04_open_strip.py` | Open piece (no `close()`), `offset_side="left"` vs `"right"`, round join |
+| `05_tarp_catenary.py` | Cat-cut tarp with catenary edges, edge labels and the length table |
+| `06_smooth_transitions.py` | Single tangent arc vs biarc between straight sections |
+| `07_mirror_half_piece.py` | Half pattern + `mirror_join`, `rotated`, `mirrored`, `translated`, `renamed` |
+| `08_metadata_on_fold.py` | Metadata (`qty`, `on_fold`, `material`, `note`, `grainline`), fold edges, labels and table |

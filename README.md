@@ -4,208 +4,143 @@ Python library for drafting sewing patterns for MYOG (Make Your Own Gear) projec
 such as tents, tarps, bags and pouches.
 
 A pattern piece is described as a simple chain of points: each connection has a
-type (line, parabola, tangent arc, biarc) and its own seam allowance. The library
-computes the stitch line, offsets the cut line (seam allowance), validates the
+type (line, parabola, catenary, tangent arc, biarc) and its own seam allowance.
+The library computes the stitch line, offsets the cut line, validates the
 geometry and renders one or more pieces to an SVG sheet in millimetres at 1:1
 scale, ready for printing or plotting.
 
 ```python
-from myog_patterns import Piece, Sheet
+from myog_patterns import Notch, Piece, Sheet
 
 panel = (
-    Piece("bag_panel", label="Bag panel")
+    Piece("bag_panel", label="Bag panel", qty=2, material="silnylon")
     .start((30, 0))
-    .line_to((180, 0), allowance=0)
+    .line_to((180, 0), allowance=0, notches=[0.5, Notch(distance=30, label="strap")])
     .parabola_to((180, 110), sag=10, allowance=10)
     .line_to((30, 110), allowance=0, corner_radius=30, corner_allowance=10)
     .close(allowance=10)
 )
 
-sheet = Sheet(columns=2, margin=15, gap=22, title="My pattern")
-sheet.add(panel)
+result = panel.build()
+result.add_notch(edge=2, distance=20, label="bottom")
+print(result.summary())
+
+sheet = Sheet(
+    columns=2,
+    title="My pattern",
+    show_edge_labels=True,
+    show_length_table=True,
+)
+sheet.add(result)
 sheet.save("pattern.svg")
 ```
 
 ## Features
 
-- Points and connections instead of hand-written geometry: `line_to`,
-  `parabola_to`, `tangent_arc_to`, `biarc_to`, `close`.
-- Per-edge seam allowance with an offset cut line (analytic for lines and arcs,
-  tolerance-sampled for parabolas and biarcs).
-- Rounded corners with a single `corner_radius` parameter (tangent points and
-  arc are solved automatically).
-- Smooth transitions between straight sections and curves (single tangent arc
-  or a biarc when one circle cannot fit).
-- Validation with clear `ValueError` messages (invalid allowances, radii that do
-  not fit, impossible tangent arcs, cyclic tangent dependencies, allowances
-  larger than an inner arc radius, ...).
-- Report with edge lengths, allowances, solved radii and joint kink angles.
-- SVG sheet layout: cut line (solid black), stitch line (dashed red), labels,
-  50 x 50 mm calibration square, optional point labels, grid layout.
+- **Connections**: `line_to`, `parabola_to`, `catenary_to`, `tangent_arc_to`,
+  `biarc_to`, `close` - with automatic radius solving, tangent-continuous biarcs
+  and per-edge seam allowances.
+- **Rounded corners** by radius only: `corner_radius` / `corner_allowance` on a
+  connection (or on `start`), including concave (reflex) corners.
+- **Cut line** offset with miter / bevel / round joins, miter limit, steps
+  between different allowances and outward offset independent of point order.
+- **Notches** at a fraction of an edge or at a distance in mm, defined in the
+  connection or added with `result.add_notch(edge=..., at=..., label=...)`;
+  drawn as ticks across stitch and cut lines with optional labels.
+- **Edge labels and length table**: optional letters `A, B, C, ...` along the
+  stitch line and a table of stitch edge lengths, seam allowances and types
+  below each piece.
+- **Symmetry and transforms**: build an open half piece and call
+  `mirror_join(axis=..., at=...)` to get the full closed piece (cut line and
+  notches included); `translated`, `rotated`, `mirrored` and `renamed` return
+  independent transformed copies.
+- **Metadata**: `qty`, `on_fold`, `material`, `note`, `grainline`, and fold
+  edges (`fold=True`) rendered on the sheet (dash-dot fold line + "cut on fold").
+- **SVG sheet**: grid layout, cut line, dashed stitch line, metadata block,
+  notches, edge labels, length table, grainline arrow, optional point labels
+  and a 50 x 50 mm calibration square.
+- **Validation** with clear `ValueError` messages and `result.warnings` for
+  soft issues (cut line self-intersection, dropped notches, ...).
 
-## Installation and running the demo
+## Installation
 
 The project uses [uv](https://docs.astral.sh/uv/) and Python 3.14.
 
 ```bash
-uv sync
-uv run python examples/demo.py   # writes demo.svg and prints a report
+uv sync                              # create the environment and install dev tools
+uv run python examples/demo.py       # writes examples/output/demo.svg
+uv run pytest                        # run the test suite
+uv run mkdocs serve                  # browse the documentation locally
 ```
 
-`examples/demo.py` builds four pieces (a bag panel with a parabola and a rounded
-corner, a flap with a biarc, a pouch with four rounded corners and an arch with a
-tangent arc), checks the key geometric properties and renders `demo.svg`.
-
-## Using the library in another project
-
-From another uv project, add it directly from this git repository (replace
-`<your-username>`):
+Use it in another uv project (replace the URL with your fork if needed):
 
 ```bash
-uv add "myog-patterns @ git+https://github.com/<your-username>/myog-patterns.git"
-# or pin a release tag
-uv add "myog-patterns @ git+https://github.com/<your-username>/myog-patterns.git@v0.1.0"
-```
-
-For local development next to your pattern projects, install an editable copy:
-
-```bash
+uv add "myog-patterns @ git+https://github.com/B1azA/myog-patterns.git"
+# or pin a commit / tag
+uv add "myog-patterns @ git+https://github.com/B1azA/myog-patterns.git@<commit-or-tag>"
+# or install a local editable checkout
 uv add --editable ../myog-patterns
 ```
 
-or in `pyproject.toml`:
+## Documentation
 
-```toml
-[project]
-dependencies = ["myog-patterns"]
+Full documentation with examples for every feature lives in [`docs/`](docs/index.md)
+and can be served with `uv run mkdocs serve`:
 
-[tool.uv.sources]
-myog-patterns = { path = "../myog-patterns", editable = true }
-```
+- [Connections](docs/connections.md) - all connection methods and geometry conventions.
+- [Corners and allowances](docs/corners-and-allowances.md) - corner rounding, cut line offset and joins.
+- [Notches](docs/notches.md) - sewing notches and labels.
+- [Symmetry and transforms](docs/symmetry-and-transforms.md) - `mirror_join`, `translated`, `rotated`, `mirrored`, `renamed`.
+- [Metadata and results](docs/metadata.md) - piece metadata, fold edges, `BuildResult`, `EdgeInfo`, `JointInfo`.
+- [SVG sheets](docs/sheets.md) - all `Sheet` options and what is rendered.
+- [Low-level curves](docs/low-level-curves.md) - direct use of `Line`, `Parabola`, `Catenary`, `CircularArc`, `TangentArc`, `Biarc`.
+- [Examples](docs/examples.md) - overview of the scripts in `examples/`.
+
+## Examples
+
+`examples/` contains short focused scripts; each writes its SVG into
+`examples/output/`:
+
+| Script | What it shows |
+| --- | --- |
+| `demo.py` | Overview: bag panel, biarc flap, rounded pouch, tangent-arc arch |
+| `01_bag_panel_notches.py` | Parabola, rounded corner, notches in connections and via `add_notch` |
+| `02_join_styles.py` | Miter / bevel / round joins and an allowance step at a corner |
+| `03_rounded_corners.py` | Convex pouch corners and a concave notch corner rounded by radius |
+| `04_open_strip.py` | Open piece, `offset_side` left/right, round join, notches |
+| `05_tarp_catenary.py` | Cat-cut tarp with catenary edges, edge labels and length table |
+| `06_smooth_transitions.py` | Single tangent arc vs. biarc |
+| `07_mirror_half_piece.py` | `mirror_join` and `rotated` / `mirrored` / `translated` / `renamed` |
+| `08_metadata_on_fold.py` | Metadata, fold edge, grainline, edge labels and length table |
 
 ## Conventions
 
-Coordinates are `(x, y)` in millimetres in SVG coordinates (y grows downwards).
-Points do not need names; edges are reported as `e0`, `e1`, ... (pass
-`label="bottom"` to any connection for a nicer report).
-
-## Connections
-
-| Method | Geometry |
-| --- | --- |
-| `line_to(point, allowance=0)` | Straight line. |
-| `parabola_to(point, sag=0, allowance=0)` | Parabolic bulge between the points. Positive `sag` bulges to the visual left of the travel direction (outward on a clockwise outline), negative to the right. |
-| `tangent_arc_to(point, allowance=0)` | Single circular arc, tangent to the previous edge at its start point. Radius is solved automatically. The target must not lie on the start tangent line. |
-| `biarc_to(point, allowance=0, split=0.5)` | Two mutually tangent circular arcs. Continues the previous edge's tangent at the start and arrives with the following edge's tangent at the end, so it is smooth at both ends even when one circle cannot do it. `split` in (0, 1) moves the joint between the arcs (0.5 = equal chord lengths). |
-| `close(allowance=0)` | Straight line back to the start point (closes the piece). |
-
-A piece is closed automatically when a connection returns to the start point.
-`tangent_arc_to` and `biarc_to` take their tangents from neighbouring edges;
-in a closed piece this also works across the closing point. Chains made only of
-tangent arcs/biarcs (no line or parabola to anchor the tangents) are rejected
-with a clear error.
-
-All connection methods also accept `corner_radius`, `corner_allowance` and
-`label`.
-
-## Rounded corners (`corner_radius`)
-
-Passing `corner_radius=R` rounds the sharp corner at the **target point** of
-that connection. The library computes the tangent points, trims both adjacent
-straight lines and inserts a circular arc of radius `R`:
-
-```python
-Piece("pouch")
-    .start((0, 0), corner_radius=20, corner_allowance=10)   # corner at start (closing edge -> first edge)
-    .line_to((120, 0), allowance=10, corner_radius=20)
-    .line_to((120, 80), allowance=10, corner_radius=20)
-    .line_to((0, 80), allowance=10, corner_radius=20)
-    .close(allowance=10)
-```
-
-- Supported only between two **straight lines** in the current version. For
-  transitions involving curves use `tangent_arc_to` or `biarc_to`.
-- If the radius does not fit into the adjacent edges, `build()` raises
-  `ValueError` explaining which edge is too short.
-- The fillet arc uses `corner_allowance`; if omitted it inherits the allowance
-  of the incoming edge.
-- The corner at the start point of a closed piece is rounded via
-  `start(..., corner_radius=...)`.
-
-## Seam allowance and the cut line
-
-Every edge is offset by its own `allowance`:
-
-- Closed pieces are always offset **outward**, regardless of whether the points
-  were entered clockwise or counter-clockwise.
-- Open pieces use `Piece(..., offset_side="left")` (default) or `"right"`.
-- The offset is analytic for lines and circular arcs (concentric arc) and
-  sampled with a chord tolerance for parabolas and biarcs.
-
-Joining offset edges at vertices:
-
-- **Smooth joint** (tangent continuous): offsets merge; if the two allowances
-  differ, a straight step connects the offset ends (e.g. `0 -> 10 mm`).
-- **Sharp corner with equal allowances**: miter join, limited by
-  `miter_limit`; if the miter would be too long it falls back to a bevel.
-- **Sharp corner with different allowances**: bevel (straight step).
-- `join_style="bevel"` or `"round"` changes the behaviour for equal-allowance
-  sharp corners; `round` joins convex corners with an arc of the allowance
-  radius.
-
-Validation and warnings:
-
-- An allowance larger than the radius of a concave arc raises `ValueError`
-  (the cut line would collapse through the arc centre).
-- A self-intersecting cut line is reported as a warning in `result.warnings`.
-- `result.joints` lists the kink angle at every joint; `result.summary()` shows
-  edge lengths, allowances, solved radii and non-smooth joints.
-
-## Piece options
-
-```python
-Piece(
-    name,                     # required, used as SVG group id
-    label=None,               # text shown on the sheet (defaults to name)
-    join_style="miter",       # "miter" | "bevel" | "round"
-    miter_limit=4.0,          # > 1
-    tolerance=0.02,           # curve sampling chord error in mm
-    offset_side="left",       # offset side for open pieces only
-)
-```
-
-## Result and SVG sheet
-
-`piece.build()` returns a `BuildResult` with:
-
-- `stitch`, `cut` - `numpy` arrays of points (closed loops do not repeat the
-  first point at the end),
-- `edges` - list of `EdgeInfo` (`kind`, `length`, `allowance`, `start`, `end`,
-  `points`, `info` such as `radius`, `center`, `sag`, `split`, `radii`),
-- `joints` - list of `JointInfo` (`point`, `kink_deg`, `smooth`),
-- `warnings`, `bounds`, `size`, `area`, and `summary()`.
-
-`Sheet` options: `margin`, `gap`, `columns` (grid; `None` = single row),
-`title`, `show_points`, `calibration_square`, `stitch_color`, `cut_color`.
-`sheet.add(piece_or_result)` returns the `BuildResult`; `sheet.save(path)`
-writes the SVG (cut line solid black, stitch line dashed red, labels, 50 x 50 mm
-calibration square).
+- Coordinates are `(x, y)` in millimetres in SVG coordinates (y grows downwards).
+- Edges are reported as `e0`, `e1`, ... and get letters `A`, `B`, `C`, ...; pass
+  `label="top"` to any connection for a readable name in the report and table.
+- Positive `sag` (parabola, catenary) bulges to the visual left of the travel
+  direction (outward on a clockwise closed outline); negative to the right.
+- Closed pieces are offset outward regardless of point order; open pieces use
+  `Piece(..., offset_side="left"|"right")`.
 
 ## Project layout
 
 ```
 src/myog_patterns/
   geometry.py   # vector helpers, arc sampling, self-intersection check
-  curves.py     # Line, Parabola, CircularArc, TangentArc, Biarc
+  curves.py     # Line, Parabola, Catenary, CircularArc, TangentArc, Biarc
   offset.py     # per-edge offsets and corner joins (cut line)
-  piece.py      # Piece builder, corner rounding, BuildResult
+  piece.py      # Piece builder, corner rounding, notches, metadata, transforms, BuildResult
   svg.py        # Sheet layout and SVG rendering
-examples/demo.py  # demonstration pieces with self-checks
+examples/       # short focused example scripts
+tests/          # pytest test suite
+docs/           # MkDocs documentation
 ```
 
 ## Current limitations
 
 - Corner rounding only supports corners between two straight lines.
-- Curves are exported as polylines sampled to `tolerance` mm.
-- `biarc_to` with tangents equal and parallel to the chord degenerates to a
-  straight line; just use `line_to` in that case.
+- Curves are exported as polylines sampled to `tolerance` mm (default 0.02 mm).
+- Transformed copies keep their name; use `renamed()` before adding several
+  copies of the same piece to one sheet.

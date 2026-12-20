@@ -1,0 +1,15 @@
+site_name: myog-patterns
+site_description: Pattern drafting helpers for MYOG projects (tents, tarps, bags)
+docs_dir: docs
+theme:
+  name: mkdocs
+nav:
+  - Home: index.md
+  - Connections: connections.md
+  - Corners and allowances: corners-and-allowances.md
+  - Notches: notches.md
+  - Symmetry and transforms: symmetry-and-transforms.md
+  - Metadata and results: metadata.md
+  - SVG sheets: sheets.md
+  - Low-level curves: low-level-curves.md
+  - Examples: examples.md

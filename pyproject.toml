@@ -1,6 +1,6 @@
 [project]
 name = "myog-patterns"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pattern drafting helpers for MYOG projects (tents, tarps, bags)"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -12,3 +12,12 @@ dependencies = [
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mkdocs>=1.6.1",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

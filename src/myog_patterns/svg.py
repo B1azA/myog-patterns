@@ -9,7 +9,65 @@ from pathlib import Path
 import numpy as np
 import svgwrite
 
+from .geometry import left_normal
 from .piece import BuildResult, Piece
+
+TABLE_FONT_SIZE = 2.5
+TABLE_ROW_HEIGHT = 3.4
+TABLE_TOP_GAP = 3.0
+TABLE_CHAR_WIDTH = TABLE_FONT_SIZE * 0.62
+TABLE_COLUMNS = (
+    (0.0, "start"),   # Edge
+    (7.5, "start"),   # Name
+    (35.0, "end"),    # Length
+    (47.0, "end"),    # Seam
+    (50.0, "start"),  # Type
+)
+TABLE_TYPE_X = 50.0
+
+
+def _table_rows(result: BuildResult) -> list[tuple[str, str, str, str, str]]:
+    rows: list[tuple[str, str, str, str, str]] = [("Edge", "Name", "Length", "Seam", "Type")]
+    for edge in result.edges:
+        rows.append(
+            (
+                edge.letter,
+                (edge.label or edge.kind)[:12],
+                f"{edge.length:.2f} mm",
+                f"{edge.allowance:g} mm",
+                edge.kind,
+            )
+        )
+    return rows
+
+
+def _table_extra_height(result: BuildResult) -> float:
+    return TABLE_TOP_GAP + len(_table_rows(result)) * TABLE_ROW_HEIGHT + 1.0
+
+
+def _table_width(result: BuildResult) -> float:
+    longest_type = max((len(edge.kind) for edge in result.edges), default=4)
+    return TABLE_TYPE_X + max(longest_type, 4) * TABLE_CHAR_WIDTH + 1.0
+
+
+def _polyline_point(points: np.ndarray, fraction: float) -> tuple[np.ndarray, np.ndarray]:
+    pts = np.asarray(points, dtype=float)
+    segments = np.diff(pts, axis=0)
+    seg_len = np.linalg.norm(segments, axis=1)
+    total = float(seg_len.sum())
+    if total < 1e-12:
+        return pts[0], np.array([1.0, 0.0])
+    target = min(max(fraction, 0.0), 1.0) * total
+    cumulative = np.concatenate([[0.0], np.cumsum(seg_len)])
+    index = int(np.searchsorted(cumulative, target, side="right") - 1)
+    index = min(max(index, 0), len(segments) - 1)
+    if seg_len[index] < 1e-15:
+        index = int(np.argmax(seg_len > 1e-15))
+    local = (target - cumulative[index]) / seg_len[index] if seg_len[index] > 0 else 0.0
+    local = min(max(local, 0.0), 1.0)
+    point = pts[index] + local * segments[index]
+    tangent = segments[index] / seg_len[index]
+    return point, tangent
 
 
 @dataclass
@@ -31,9 +89,16 @@ class Sheet:
         columns: int | None = None,
         title: str | None = None,
         show_points: bool = False,
+        show_notches: bool = True,
+        notch_color: str = "#1565c0",
+        notch_overhang: float = 2.0,
+        show_edge_labels: bool = False,
+        edge_label_color: str = "#0d47a1",
+        show_length_table: bool = False,
         calibration_square: bool = True,
         stitch_color: str = "#d32f2f",
         cut_color: str = "#000000",
+        fold_color: str = "#1565c0",
     ):
         if not math.isfinite(margin) or margin < 0.0:
             raise ValueError("margin must be a non-negative number of mm")
@@ -41,14 +106,23 @@ class Sheet:
             raise ValueError("gap must be a non-negative number of mm")
         if columns is not None and (not isinstance(columns, int) or columns < 1):
             raise ValueError("columns must be a positive integer or None")
+        if not math.isfinite(notch_overhang) or notch_overhang < 0.0:
+            raise ValueError("notch_overhang must be a non-negative number of mm")
         self.margin = float(margin)
         self.gap = float(gap)
         self.columns = columns
         self.title = title
         self.show_points = show_points
+        self.show_notches = show_notches
+        self.notch_color = notch_color
+        self.notch_overhang = float(notch_overhang)
+        self.show_edge_labels = show_edge_labels
+        self.edge_label_color = edge_label_color
+        self.show_length_table = show_length_table
         self.calibration_square = calibration_square
         self.stitch_color = stitch_color
         self.cut_color = cut_color
+        self.fold_color = fold_color
         self._results: list[BuildResult] = []
 
     def add(self, piece: Piece | BuildResult) -> BuildResult:
@@ -74,19 +148,26 @@ class Sheet:
         cols = count if self.columns is None else min(self.columns, count)
         rows = int(math.ceil(count / cols))
 
-        sizes: list[np.ndarray] = []
         bounds: list[tuple[np.ndarray, np.ndarray]] = []
+        cell_widths: list[float] = []
+        cell_heights: list[float] = []
         for result in self._results:
             low, high = result.bounds
             bounds.append((low, high))
-            sizes.append(high - low)
+            width = float(high[0] - low[0])
+            height = float(high[1] - low[1])
+            if self.show_length_table:
+                width = max(width, _table_width(result))
+                height += _table_extra_height(result)
+            cell_widths.append(width)
+            cell_heights.append(height)
 
         col_widths = [0.0] * cols
         row_heights = [0.0] * rows
-        for index, size in enumerate(sizes):
+        for index, (width, height) in enumerate(zip(cell_widths, cell_heights)):
             row, col = divmod(index, cols)
-            col_widths[col] = max(col_widths[col], float(size[0]))
-            row_heights[row] = max(row_heights[row], float(size[1]))
+            col_widths[col] = max(col_widths[col], width)
+            row_heights[row] = max(row_heights[row], height)
 
         col_x: list[float] = []
         cursor = self.margin
@@ -106,7 +187,10 @@ class Sheet:
         placed: list[_Placed] = []
         for index, (result, (low, high)) in enumerate(zip(self._results, bounds)):
             row, col = divmod(index, cols)
-            shift = np.array([col_x[col] - low[0], row_y[row] - low[1]], dtype=float)
+            piece_width = float(high[0] - low[0])
+            # Center the piece inside its cell if the length table is wider than the piece.
+            left = col_x[col] + max(0.0, 0.5 * (col_widths[col] - piece_width))
+            shift = np.array([left - low[0], row_y[row] - low[1]], dtype=float)
             placed.append(_Placed(result=result, shift=shift, low=low, high=high))
 
         footer = 50.0 if self.calibration_square else 0.0
@@ -163,53 +247,266 @@ class Sheet:
                 class_="stitch",
             )
         )
-        low = item.low + shift
-        high = item.high + shift
-        center_x = 0.5 * float(low[0] + high[0])
-        center_y = 0.5 * float(low[1] + high[1])
-        group.add(
-            dwg.text(
-                result.label,
-                insert=(round(center_x, 3), round(center_y, 3)),
-                text_anchor="middle",
-                font_size="4",
-                font_family="sans-serif",
-                fill="#222222",
-            )
-        )
-        size = result.size
-        group.add(
-            dwg.text(
-                f"{float(size[0]):.1f} x {float(size[1]):.1f} mm",
-                insert=(round(center_x, 3), round(center_y + 4.4, 3)),
-                text_anchor="middle",
-                font_size="2.8",
-                font_family="sans-serif",
-                fill="#666666",
-            )
-        )
+        self._draw_fold_edges(dwg, group, item)
+        self._draw_notches(dwg, group, item)
+        if self.show_edge_labels:
+            self._draw_edge_labels(dwg, group, item)
+        if result.grainline:
+            self._draw_grainline(dwg, group, item)
+        self._draw_metadata(dwg, group, item)
         if self.show_points:
-            for joint in result.joints:
-                point = joint.point + shift
-                group.add(
-                    dwg.circle(
-                        center=(round(float(point[0]), 3), round(float(point[1]), 3)),
-                        r=0.8,
-                        fill="#ffffff",
-                        stroke="#555555",
-                        stroke_width=0.2,
-                    )
+            self._draw_points(dwg, group, item)
+        if self.show_length_table:
+            self._draw_length_table(dwg, group, item)
+        dwg.add(group)
+
+    def _draw_fold_edges(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        shift = item.shift
+        for edge in result.edges:
+            if not edge.fold:
+                continue
+            points = [(float(x), float(y)) for x, y in edge.points + shift]
+            group.add(
+                dwg.polyline(
+                    points,
+                    fill="none",
+                    stroke=self.fold_color,
+                    stroke_width=0.45,
+                    stroke_dasharray="6,2,1.5,2",
+                    stroke_linejoin="round",
+                    class_="fold",
                 )
+            )
+            middle, tangent = _polyline_point(edge.points, 0.5)
+            outward = left_normal(tangent) * result.outward_sign
+            label_point = middle - outward * 3.6 + shift
+            angle = math.degrees(math.atan2(float(tangent[1]), float(tangent[0])))
+            if angle > 90.0 or angle < -90.0:
+                angle += 180.0
+            x, y = float(label_point[0]), float(label_point[1])
+            group.add(
+                dwg.text(
+                    "cut on fold",
+                    insert=(round(x, 3), round(y, 3)),
+                    text_anchor="middle",
+                    font_size="2.8",
+                    font_family="sans-serif",
+                    fill=self.fold_color,
+                    transform=f"rotate({angle:.2f} {x:.2f} {y:.2f})",
+                    class_="fold-label",
+                )
+            )
+
+    def _draw_notches(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        if not self.show_notches:
+            return
+        result = item.result
+        shift = item.shift
+        for notch in result.notches:
+            point = notch.point + shift
+            normal = notch.normal
+            start = point - normal * self.notch_overhang
+            end = point + normal * (notch.allowance + self.notch_overhang)
+            group.add(
+                dwg.line(
+                    start=(round(float(start[0]), 3), round(float(start[1]), 3)),
+                    end=(round(float(end[0]), 3), round(float(end[1]), 3)),
+                    stroke=self.notch_color,
+                    stroke_width=0.35,
+                    class_="notch",
+                )
+            )
+            if notch.label:
+                label_point = end + normal * 1.6
                 group.add(
                     dwg.text(
-                        f"p{joint.index}",
-                        insert=(round(float(point[0]) + 1.3, 3), round(float(point[1]) - 1.1, 3)),
+                        notch.label,
+                        insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
+                        text_anchor="middle",
                         font_size="2.6",
                         font_family="sans-serif",
-                        fill="#555555",
+                        fill=self.notch_color,
+                        class_="notch-label",
                     )
                 )
-        dwg.add(group)
+
+    def _draw_edge_labels(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        shift = item.shift
+        for edge in result.edges:
+            middle, tangent = _polyline_point(edge.points, 0.5)
+            outward = left_normal(tangent) * result.outward_sign
+            label_point = middle - outward * 3.4 + shift
+            group.add(
+                dwg.text(
+                    edge.letter,
+                    insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
+                    text_anchor="middle",
+                    font_size="3.2",
+                    font_family="sans-serif",
+                    font_weight="bold",
+                    fill=self.edge_label_color,
+                    class_="edge-label",
+                )
+            )
+
+    def _draw_points(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        shift = item.shift
+        for joint in result.joints:
+            point = joint.point + shift
+            group.add(
+                dwg.circle(
+                    center=(round(float(point[0]), 3), round(float(point[1]), 3)),
+                    r=0.8,
+                    fill="#ffffff",
+                    stroke="#555555",
+                    stroke_width=0.2,
+                )
+            )
+            group.add(
+                dwg.text(
+                    f"p{joint.index}",
+                    insert=(round(float(point[0]) + 1.3, 3), round(float(point[1]) - 1.1, 3)),
+                    font_size="2.6",
+                    font_family="sans-serif",
+                    fill="#555555",
+                )
+            )
+
+    def _draw_grainline(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        low = item.low + item.shift
+        high = item.high + item.shift
+        center_x = 0.5 * float(low[0] + high[0])
+        center_y = 0.5 * float(low[1] + high[1])
+        size_x = float(high[0] - low[0])
+        size_y = float(high[1] - low[1])
+        color = "#444444"
+        if result.grainline == "vertical":
+            x = max(float(low[0]) + 5.0, center_x - 0.3 * size_x)
+            length = max(10.0, min(30.0, 0.45 * size_y))
+            y0, y1 = center_y - 0.5 * length, center_y + 0.5 * length
+            group.add(dwg.line(start=(x, y0), end=(x, y1), stroke=color, stroke_width=0.35, class_="grainline"))
+            for sign in (-1.0, 1.0):
+                group.add(
+                    dwg.line(
+                        start=(x, y0 if sign < 0 else y1),
+                        end=(x + 1.4, y0 + 2.8 if sign < 0 else y1 - 2.8),
+                        stroke=color,
+                        stroke_width=0.35,
+                    )
+                )
+                group.add(
+                    dwg.line(
+                        start=(x, y0 if sign < 0 else y1),
+                        end=(x - 1.4, y0 + 2.8 if sign < 0 else y1 - 2.8),
+                        stroke=color,
+                        stroke_width=0.35,
+                    )
+                )
+            group.add(
+                dwg.text(
+                    "grain",
+                    insert=(round(x - 1.2, 3), round(center_y, 3)),
+                    text_anchor="middle",
+                    font_size="2.2",
+                    font_family="sans-serif",
+                    fill=color,
+                    transform=f"rotate(-90 {x - 1.2:.2f} {center_y:.2f})",
+                )
+            )
+        else:
+            y = max(float(low[1]) + 5.0, center_y - 0.3 * size_y)
+            length = max(12.0, min(34.0, 0.5 * size_x))
+            x0, x1 = center_x - 0.5 * length, center_x + 0.5 * length
+            group.add(dwg.line(start=(x0, y), end=(x1, y), stroke=color, stroke_width=0.35, class_="grainline"))
+            for sign in (-1.0, 1.0):
+                group.add(
+                    dwg.line(
+                        start=(x0 if sign < 0 else x1, y),
+                        end=(x0 + 2.8 if sign < 0 else x1 - 2.8, y + 1.4),
+                        stroke=color,
+                        stroke_width=0.35,
+                    )
+                )
+                group.add(
+                    dwg.line(
+                        start=(x0 if sign < 0 else x1, y),
+                        end=(x0 + 2.8 if sign < 0 else x1 - 2.8, y - 1.4),
+                        stroke=color,
+                        stroke_width=0.35,
+                    )
+                )
+            group.add(
+                dwg.text(
+                    "grain",
+                    insert=(round(center_x, 3), round(y - 1.2, 3)),
+                    text_anchor="middle",
+                    font_size="2.2",
+                    font_family="sans-serif",
+                    fill=color,
+                )
+            )
+
+    def _draw_metadata(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        low = item.low + item.shift
+        high = item.high + item.shift
+        center_x = 0.5 * float(low[0] + high[0])
+        center_y = 0.5 * float(low[1] + high[1])
+        lines: list[tuple[str, float, str, str]] = [(result.label, 4.0, "normal", "#222222")]
+        size = result.size
+        lines.append((f"{float(size[0]):.1f} x {float(size[1]):.1f} mm", 2.8, "normal", "#666666"))
+        if result.qty:
+            lines.append((result.qty, 3.0, "normal", "#222222"))
+        if result.material:
+            lines.append((f"Material: {result.material}", 2.8, "normal", "#444444"))
+        if result.on_fold:
+            lines.append(("Cut on fold", 2.8, "normal", self.fold_color))
+        if result.note:
+            lines.append((f"Note: {result.note}", 2.8, "normal", "#444444"))
+        heights = [font_size * 1.2 + 0.8 for _text, font_size, _weight, _color in lines]
+        total = sum(heights)
+        cursor = center_y - 0.5 * total
+        for (text, font_size, weight, color), height in zip(lines, heights):
+            baseline = cursor + font_size * 0.95
+            group.add(
+                dwg.text(
+                    text,
+                    insert=(round(center_x, 3), round(baseline, 3)),
+                    text_anchor="middle",
+                    font_size=str(font_size),
+                    font_weight=weight,
+                    font_family="sans-serif",
+                    fill=color,
+                    class_="piece-label",
+                )
+            )
+            cursor += height
+
+    def _draw_length_table(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        low = item.low + item.shift
+        high = item.high + item.shift
+        rows = _table_rows(result)
+        x = float(low[0])
+        baseline = float(high[1]) + TABLE_TOP_GAP + TABLE_FONT_SIZE
+        for row_index, row in enumerate(rows):
+            y = baseline + row_index * TABLE_ROW_HEIGHT
+            for column_index, (dx, anchor) in enumerate(TABLE_COLUMNS):
+                group.add(
+                    dwg.text(
+                        row[column_index],
+                        insert=(round(x + dx, 3), round(y, 3)),
+                        text_anchor=anchor,
+                        font_size=str(TABLE_FONT_SIZE),
+                        font_family="monospace",
+                        fill="#222222" if row_index == 0 else "#333333",
+                        class_="length-table",
+                    )
+                )
 
     def _draw_footer(self, dwg: svgwrite.Drawing, top: float) -> None:
         square_x = self.margin

@@ -1,0 +1,58 @@
+# Examples
+
+The `examples/` directory contains short, self-contained scripts. Each one
+writes its SVG into `examples/output/` (ignored by git) and can be run from the
+repository root with `uv run python examples/<script>.py`.
+
+| Script | Features shown |
+| --- | --- |
+| `demo.py` | Overview: bag panel (line, parabola, rounded corner), biarc flap, rounded pouch, tangent-arc arch. |
+| `01_bag_panel_notches.py` | Notches specified on connections (`notches=[0.5, Notch(distance=30, label="strap")]`) and added later with `result.add_notch(edge=..., at/distance=..., label=...)`. |
+| `02_join_styles.py` | The same square with `join_style="miter"`, `"bevel"` and `"round"`, plus an allowance step (0 mm -> 10 mm) at a corner. |
+| `03_rounded_corners.py` | Four convex corners rounded with `corner_radius` (start corner with `corner_allowance`, others inheriting it) and a concave reflex corner rounded by radius. |
+| `04_open_strip.py` | An open piece without `close()`, `offset_side="right"` and `"left"`, round join and notches with labels. |
+| `05_tarp_catenary.py` | Cat-cut tarp with four `catenary_to` edges (inward sag), edge labels, length table and notches. |
+| `06_smooth_transitions.py` | Single `tangent_arc_to` vs. `biarc_to` between straight sections. |
+| `07_mirror_half_piece.py` | Half pattern completed with `mirror_join`, then `rotated`, `mirrored`, `translated` and `renamed` copies on one sheet. |
+| `08_metadata_on_fold.py` | Piece metadata (`qty`, `on_fold`, `material`, `note`, `grainline`), a fold edge (`fold=True`), edge labels and the length table. |
+
+## Running all examples
+
+```bash
+for f in examples/*.py; do uv run python "$f"; done
+```
+
+Each script prints the path of the SVG it wrote, and some print
+`result.summary()`. Open the SVG files in a browser or Inkscape to see the
+result; the cut line is solid black, the stitch line dashed red, notches and
+edge labels blue, fold lines dash-dot blue, and the footer contains the
+50 x 50 mm calibration square.
+
+## Minimal starting template
+
+```python
+from pathlib import Path
+
+from myog_patterns import Notch, Piece, Sheet
+
+OUTPUT = Path(__file__).with_name("output") / "my_piece.svg"
+
+A = (0, 0)
+B = (100, 0)
+C = (100, 60)
+D = (0, 60)
+
+piece = (
+    Piece("my_piece", label="My piece", qty=2, material="ripstop")
+    .start(A)
+    .line_to(B, allowance=10, notches=[0.5])
+    .line_to(C, allowance=10, corner_radius=12)
+    .line_to(D, allowance=10)
+    .close(allowance=10)
+)
+
+sheet = Sheet(title="My piece", show_edge_labels=True, show_length_table=True)
+result = sheet.add(piece)
+print(result.summary())
+print(f"Saved: {sheet.save(OUTPUT)}")
+```

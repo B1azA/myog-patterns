@@ -94,8 +94,10 @@ class Parabola(Curve):
         bump = 4.0 * self.sag * t * (1.0 - t)
         self.points = self.p0[None, :] + t[:, None] * v[None, :] + bump[:, None] * n_left[None, :]
         self.length = polyline_length(self.points)
-        self._t0 = unit(v + 4.0 * self.sag * n_left, "parabola start tangent")
-        self._t1 = unit(v - 4.0 * self.sag * n_left, "parabola end tangent")
+        derivative = v[None, :] + (4.0 * self.sag * (1.0 - 2.0 * t))[:, None] * n_left[None, :]
+        self._unit_tangents = derivative / np.linalg.norm(derivative, axis=1)[:, None]
+        self._t0 = self._unit_tangents[0].copy()
+        self._t1 = self._unit_tangents[-1].copy()
         self.kind = "parabola"
         self.info = {"sag": self.sag}
 
@@ -104,6 +106,107 @@ class Parabola(Curve):
 
     def end_tangent(self) -> np.ndarray:
         return self._t1.copy()
+
+    def unit_tangents(self) -> np.ndarray:
+        """Unit travel-direction tangents at every sampled point."""
+        return self._unit_tangents.copy()
+
+
+def _solve_catenary_parameter(chord: float, sag: float) -> float:
+    """Find the catenary parameter `a` such that a catenary of chord `chord` has sag `sag`."""
+    half = 0.5 * chord
+
+    def offset(a: float) -> float:
+        # a * (cosh(half / a) - 1), written with sinh to avoid cancellation for small sags
+        ratio = half / (2.0 * a)
+        if ratio > 350.0:
+            return float("inf")
+        return 2.0 * a * math.sinh(ratio) ** 2
+
+    guess = chord * chord / (8.0 * sag)
+    if offset(guess) > sag:
+        lo = guess
+        hi = guess * 2.0
+        while offset(hi) > sag:
+            hi *= 2.0
+            if hi > 1e12:
+                break
+    else:
+        hi = guess
+        lo = guess * 0.5
+        while offset(lo) < sag:
+            lo *= 0.5
+            if lo < 1e-12:
+                break
+    for _ in range(120):
+        mid = 0.5 * (lo + hi)
+        if offset(mid) > sag:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+class Catenary(Curve):
+    """Catenary (hanging chain) bulge between two points with a given sag at the midpoint.
+
+    Same sign convention as Parabola: positive `sag` bulges to the visual left
+    of the travel direction, negative `sag` to the right. This is the physically
+    accurate curve for tensioned cat-cut tarp edges; `sag` is measured at the
+    middle of the chord.
+    """
+
+    def __init__(self, p0, p1, sag: float, tol: float = 0.02):
+        self.p0 = as_point(p0)
+        self.p1 = as_point(p1)
+        self.sag = float(sag)
+        if not math.isfinite(self.sag):
+            raise ValueError("sag must be a finite number")
+        v = self.p1 - self.p0
+        chord = norm(v)
+        if chord < 1e-9:
+            raise ValueError("Catenary endpoints coincide")
+        u = v / chord
+        n_left = left_normal(u)
+        magnitude = abs(self.sag)
+        direction = 1.0 if self.sag >= 0.0 else -1.0
+        if magnitude < 1e-12:
+            self.a = math.inf
+            steps = 1
+        else:
+            self.a = _solve_catenary_parameter(chord, magnitude)
+            steps = min(max(int(math.ceil(math.sqrt(magnitude / tol))), 8), 4096)
+        x = np.linspace(-0.5 * chord, 0.5 * chord, steps + 1)
+        if magnitude < 1e-12:
+            bump = np.zeros_like(x)
+            slope = np.zeros_like(x)
+        else:
+            end_cosh = math.cosh(0.5 * chord / self.a)
+            bump = direction * self.a * (end_cosh - np.cosh(x / self.a))
+            slope = -direction * np.sinh(x / self.a)
+        midpoint = 0.5 * (self.p0 + self.p1)
+        self.points = (
+            midpoint[None, :] + x[:, None] * u[None, :] + bump[:, None] * n_left[None, :]
+        )
+        self.points[0] = self.p0
+        self.points[-1] = self.p1
+        self.length = polyline_length(self.points)
+        derivative = u[None, :] + slope[:, None] * n_left[None, :]
+        self._unit_tangents = derivative / np.linalg.norm(derivative, axis=1)[:, None]
+        self._t0 = self._unit_tangents[0].copy()
+        self._t1 = self._unit_tangents[-1].copy()
+        self.kind = "catenary"
+        self.info = {"sag": self.sag, "a": self.a}
+
+    def start_tangent(self) -> np.ndarray:
+        return self._t0.copy()
+
+    def end_tangent(self) -> np.ndarray:
+        return self._t1.copy()
+
+    def unit_tangents(self) -> np.ndarray:
+        """Unit travel-direction tangents at every sampled point."""
+        return self._unit_tangents.copy()
 
 
 class CircularArc(Curve):
