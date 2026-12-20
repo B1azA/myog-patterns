@@ -20,14 +20,14 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --locked --extra pdf --python ${{ matrix.python }}
+      - name: Install dependencies (dev group includes PDF dependencies)
+        run: uv sync --locked --python ${{ matrix.python }}
 
       - name: Run tests
-        run: uv run pytest
+        run: uv run --locked pytest
 
       - name: Build documentation
-        run: uv run mkdocs build --strict
+        run: uv run --locked mkdocs build --strict
 
   examples:
     runs-on: ubuntu-latest
@@ -40,12 +40,12 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked --extra pdf
+        run: uv sync --locked
 
       - name: Run all example scripts
         run: |
           for script in examples/*.py; do
-            uv run python "$script"
+            uv run --locked python "$script"
           done
 
   wheel-no-pdf:

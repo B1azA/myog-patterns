@@ -128,16 +128,17 @@ newer (tested on Python 3.12 and 3.14). Runtime dependencies are `numpy` and
 `lxml`).
 
 ```bash
-uv sync --extra pdf                  # full dev environment including PDF export
+uv sync                              # dev environment (includes PDF dependencies)
 uv run python examples/demo.py       # writes examples/output/demo.svg
 uv run pytest                        # run the test suite
 uv run mkdocs serve                  # browse the documentation locally
 ```
 
-Without PDF support (for example in a browser / Pyodide build), only the core
-dependencies are needed: `uv sync` or a plain `pip install myog-patterns`
-installs `numpy` and `svgwrite` only; all SVG/DXF/CSV/JSON string exports work
-without the extra. Install the extra when you need PDF output:
+For development, the PDF packages are part of the `dev` dependency group, so
+every `uv sync` / `uv run` command in this checkout has them. A plain package
+install (`pip install myog-patterns`) still contains only the core `numpy` and
+`svgwrite` dependencies, which is enough for browser / Pyodide use and all
+SVG/DXF/CSV/JSON string exports. Install the extra when you need PDF output:
 
 ```bash
 pip install "myog-patterns[pdf]"
