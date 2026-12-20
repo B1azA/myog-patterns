@@ -23,22 +23,87 @@ path = sheet.save("pattern.svg")
 the same `name` raises `ValueError`; use `renamed()` for transformed copies.
 `save(path)` creates missing parent directories and returns the written `Path`.
 
+## Manual placements
+
+By default pieces are laid out automatically in a grid. For full control pass
+an explicit position to `Sheet.add()`:
+
+```python
+sheet = Sheet(title="Manual layout", show_length_table=True)
+sheet.add(panel, position=(20, 10))                       # top-left at (20, 10)
+sheet.add(pocket, position=(140, 40), rotation=90, mirror=True)
+print(sheet.manual_layout)                                # True
+```
+
+`Sheet.add(piece, position=(x, y), rotation=0, mirror=False)` (all keyword
+arguments after `piece`):
+
+- `position` (`x`, `y`) is in the **project unit** at call time, converted to
+  millimetres internally. It gives the top-left corner of the transformed
+  piece's bounding box relative to the sheet content origin (top-left inside
+  `margin`). Both values must be finite and non-negative.
+- `rotation` is clockwise in degrees around the piece's bounding-box centre.
+- `mirror=True` flips the piece horizontally about that centre **before**
+  rotating.
+- `rotation` and `mirror` require an explicit `position`; passing them without
+  `position` raises `ValueError`.
+- Automatic and explicit placements cannot be mixed on one sheet: adding an
+  explicit placement to an automatic sheet (or vice versa) raises
+  `ValueError`.
+- `sheet.manual_layout` is `True` when all pieces were added with explicit
+  positions.
+
+Manual sheets grow to the right and down as needed: the sheet content width is
+the maximum `position.x + extent` and the content height is the maximum
+`position.y + extent` (the length table width/height is included when
+`show_length_table=True`). The outer margin, footer gap and calibration footer
+are unchanged, and all exports (`to_svg`, `save`, `render_tiled_pages`,
+`save_tiled`, `to_dxf`, `save_dxf`) respect the manual positions, including
+piece rotation, mirroring, annotations, holes, notches and darts. Duplicate
+names are still rejected.
+
 More sheet-level output methods:
 
-- `save_pdf(path)` - whole sheet as a single-page PDF.
-- `save_tiled(directory, page=..., orientation=..., ...)` - printable pages of
-  the chosen paper size plus a multipage PDF (see
+- `to_svg()` - whole sheet as an SVG string without writing any file;
+  `save(path)` writes this exact string.
+- `save_pdf(path)` - whole sheet as a single-page PDF (requires the optional
+  `pdf` extra; raises `RuntimeError` with an install hint when missing).
+- `render_tiled_pages(page="A4", orientation="portrait", overlap=None,
+  printable_margin=None)` - tiled print pages as SVG strings with page
+  dimensions, without file writes or PDF dependencies (see
   [Tiled printing and export](printing-and-export.md)).
-- `save_dxf(path, units=None, include_text=True)` - ASCII DXF R12 export.
+- `save_tiled(directory, page=..., orientation=..., ...)` - printable pages of
+  the chosen paper size plus a multipage PDF; uses the same renderer as
+  `render_tiled_pages`.
+- `to_dxf(include_text=True, units=None)` - ASCII DXF R12 string;
+  `save_dxf(path, ...)` writes this exact content.
 - `save_csv(path, fabric_width=None, ...)` / `save_json(...)` - overview table
   export (see [Fabric layout and overview](fabric-and-overview.md)).
-- `fabric_layout(fabric_width, spacing=0.0, allow_rotation=True)` - place the
-  pieces in a fabric strip.
-- `overview(fabric_width=None, ...)` - build the overview table.
+- `fabric_layout(fabric_width, spacing=0.0, allow_rotation=True,
+  lock_grainline=True, use_quantity=True)` - place the pieces in a fabric
+  strip.
+- `overview(fabric_width=None, fabric_spacing=0.0, allow_rotation=True,
+  lock_grainline=True, use_quantity=True)` - build the overview table.
 - `results` - list of the `BuildResult` objects added to the sheet.
 
 All dimensions on sheets, tables and exports are shown in the project unit (see
 [Units](units.md)).
+
+## In-memory export strings
+
+For browser / Pyodide use, every sheet output can be obtained as a string
+without touching the filesystem:
+
+```python
+svg = sheet.to_svg()                         # same as sheet.save("pattern.svg")
+pages = sheet.render_tiled_pages(page="A4")  # list[TiledPage], no files, no PDF deps
+dxf = sheet.to_dxf(units="mm")               # same as sheet.save_dxf("pattern.dxf", units="mm")
+```
+
+`save(path)` writes `to_svg()`, `save_tiled(...)` uses the same renderer as
+`render_tiled_pages` (and fills `page.svg` and `page.svg_path` when files are
+written), and `save_dxf(path, ...)` writes `to_dxf(...)`. With
+`save_tiled(..., svg=False, pdf=False)` nothing is written.
 
 ## Options
 
@@ -87,6 +152,9 @@ Every piece is rendered inside an SVG group with `id` equal to the piece name:
 - **Darts** - two solid lines from the opening ends to the apex (class `dart`),
   a dashed centre line (class `dart-center`) and the optional dart label
   (class `dart-label`), in `dart_color`. Turn off with `show_darts=False`.
+- **Annotations** - free text added with `result.add_annotation(...)` as
+  `<text class="annotation">` at the annotation point, with its anchor, size,
+  colour and rotation (see [Annotations](annotations.md)).
 - **Edge labels** - with `show_edge_labels=True`, bold letters `A`, `B`, `C`, ...
   (class `edge-label`) placed 3.4 mm inside the stitch line at the middle of
   each edge. The same letters are used in the length table.
@@ -114,14 +182,22 @@ E      closing edge  80.00 mm  10 mm  line
   (`H1.A`, `H1.B`, ... for the first hole). The table width and height are
   included in the grid layout: pieces are centered horizontally when their
   table is wider than the piece itself, and rows are tall enough for the table.
+  In a manual layout the table still starts at the placed piece's left edge and
+  its width and height are included in the sheet extents. Piece `bounds` (and
+  therefore the metadata size label and table placement) include conservative
+  extents of any annotations.
 
 ## Layout and footer
 
-- Pieces are placed row by row into `columns` columns; each column is as wide
-  as its widest piece/table and each row as tall as its tallest piece/table.
-- The footer (when `calibration_square=True`) is 50 mm high and contains:
-  - the 50 x 50 mm calibration square with the text "50 x 50 mm" (class
-    `calibration`),
+- In automatic layout, pieces are placed row by row into `columns` columns;
+  each column is as wide as its widest piece/table and each row as tall as its
+  tallest piece/table. In manual layout, positions come from
+  `Sheet.add(..., position=(x, y))` and the sheet grows right/down to fit the
+  placed bboxes, rotated/mirrored extents and length tables.
+- The footer (when `calibration_square=True`) is 50 mm high (50.8 mm in inch
+  mode) and contains:
+  - the calibration square with the text "50 x 50 mm" (or "5 x 5 cm" in cm mode
+    and "2 x 2 in" in inch mode, class `calibration`),
   - the legend "Cut line (solid black) - cut along this line", "Stitch line
     (dashed red) - sewing line", and the sheet `title` in bold.
 
@@ -145,4 +221,5 @@ print(result.summary())
 sheet.save("tarp.svg")
 ```
 
-See `examples/05_tarp_catenary.py` and `examples/08_metadata_on_fold.py`.
+See `examples/05_tarp_catenary.py`, `examples/08_metadata_on_fold.py` and
+`examples/21_manual_layouts.py`.

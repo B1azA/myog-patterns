@@ -23,3 +23,7 @@ Run any of them with `uv run python examples/<script>.py` from the repository ro
 | `15_dxf_export.py` | DXF export with layers (`save_dxf`) |
 | `16_fabric_layout.py` | Fabric strip layout on a 150 cm roll with consumption estimate |
 | `17_overview_csv_json.py` | Overview table, fabric consumption, CSV and JSON export |
+| `18_parameters.py` | Global and piece-local variables (`evaluate_variables(..., base=...)`), evaluated expressions, parametric panel |
+| `19_in_memory_exports.py` | In-memory SVG / tiled page / DXF / overview CSV-JSON / fabric SVG strings (`to_svg`, `render_tiled_pages`, `to_dxf`, `to_csv_string`, `to_json_string`, `to_svg_string`) |
+| `20_piece_spec.py` | JSON piece spec round trip across units, operations and annotations (`to_spec`, `Piece.from_spec`, `build_from_spec`) |
+| `21_manual_layouts.py` | Manual `Sheet` placements (rotation/mirror, tiled pages), manual `FabricPlacement` / `from_placements`, and quantity / grainline lock options |

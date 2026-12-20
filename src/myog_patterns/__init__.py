@@ -30,7 +30,16 @@ from .dxf import export_dxf
 from .fabric import FabricLayout, FabricPlacement, layout_fabric, piece_material_area_mm2
 from .geometry import as_point
 from .overview import Overview, build_overview
-from .piece import BuildResult, Dart, EdgeInfo, JointInfo, Notch, NotchMark, Piece, edge_letter
+from .parameters import ExpressionError, evaluate_expression, evaluate_variables
+from .piece import Annotation, BuildResult, Dart, EdgeInfo, JointInfo, Notch, NotchMark, Piece, edge_letter
+from .spec import (
+    PIECE_SPEC_FORMAT,
+    PIECE_SPEC_VERSION,
+    PieceSpecError,
+    build_from_spec,
+    piece_from_spec,
+    piece_to_spec,
+)
 from .seams import (
     NotchPlacement,
     SeamMatch,
@@ -40,7 +49,7 @@ from .seams import (
     match_seams,
 )
 from .svg import Sheet
-from .tiling import PAPER_SIZES_MM, TiledOutput, TiledPage, save_full_pdf, save_tiled
+from .tiling import PAPER_SIZES_MM, TiledOutput, TiledPage, render_tiled_pages, save_full_pdf, save_tiled
 from .units import (
     format_area,
     format_length,
@@ -62,7 +71,14 @@ __all__ = [
     "Notch",
     "NotchMark",
     "Dart",
+    "Annotation",
     "edge_letter",
+    "PIECE_SPEC_FORMAT",
+    "PIECE_SPEC_VERSION",
+    "PieceSpecError",
+    "build_from_spec",
+    "piece_from_spec",
+    "piece_to_spec",
     "SeamPart",
     "SeamMatch",
     "SeamNotchSuggestion",
@@ -75,9 +91,13 @@ __all__ = [
     "piece_material_area_mm2",
     "Overview",
     "build_overview",
+    "evaluate_expression",
+    "evaluate_variables",
+    "ExpressionError",
     "PAPER_SIZES_MM",
     "TiledOutput",
     "TiledPage",
+    "render_tiled_pages",
     "save_tiled",
     "save_full_pdf",
     "export_dxf",

@@ -24,6 +24,10 @@ repository root with `uv run python examples/<script>.py`.
 | `15_dxf_export.py` | `sheet.save_dxf(...)` with cut, stitch, notch, fold, dart and label layers. |
 | `16_fabric_layout.py` | `layout_fabric(...)` on a 150 cm roll with spacing and rotation, `summary()` and `save_svg()`. |
 | `17_overview_csv_json.py` | `sheet.overview(fabric_width=...)`, the overview table and CSV/JSON exports with fabric consumption. |
+| `18_parameters.py` | `evaluate_variables` with global and `base=` piece-local scopes, `evaluate_expression`, and a parametric panel built from the resolved numbers. |
+| `19_in_memory_exports.py` | In-memory export strings: `sheet.to_svg()`, `sheet.render_tiled_pages(...)`, `sheet.to_dxf(...)`, overview `to_csv_string()` / `to_json_string()`, and `fabric.to_svg_string(...)`, written to `examples/output/19_*`. |
+| `20_piece_spec.py` | Piece spec round trip in `cm`: `to_spec()`, JSON dump/load, rebuild with `Piece.from_spec()` under another unit, and a full spec with `add_notch`, `add_dart`, `rotate`, `translate`, `rename` and annotations via `build_from_spec()`, saved to `examples/output/20_piece_spec.svg`. |
+| `21_manual_layouts.py` | Manual `Sheet` placements with rotation/mirror and rendered tiled pages; manual `FabricPlacement` / `FabricLayout.from_placements()` with arbitrary rotation/mirror, plus automatic layout with `quantity`, `lock_grainline` and `use_quantity`, saved to `examples/output/21_*.svg`. |
 
 ## Running all examples
 
@@ -34,8 +38,9 @@ for f in examples/*.py; do uv run python "$f"; done
 Each script prints the path of the SVG it wrote, and some print
 `result.summary()`. Open the SVG files in a browser or Inkscape to see the
 result; the cut line is solid black, the stitch line dashed red, notches and
-edge labels blue, fold lines dash-dot blue, and the footer contains the
-50 x 50 mm calibration square.
+edge labels blue, fold lines dash-dot blue, annotations in their configured
+colour, and the footer contains the calibration square (50 x 50 mm / 5 x 5 cm /
+2 x 2 in depending on the project unit).
 
 ## Minimal starting template
 

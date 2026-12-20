@@ -19,13 +19,30 @@ from .units import (
     get_units,
     to_mm,
     unit_label,
+    using_units,
 )
 
-_ROTATE_90 = np.array([[0.0, -1.0], [1.0, 0.0]], dtype=float)  # 90 degrees clockwise on an SVG screen
 
+def _oriented_result(
+    result: BuildResult, rotation: float, mirror: bool
+) -> tuple[BuildResult, np.ndarray, np.ndarray]:
+    """Mirror horizontally (about the bounds centre) and rotate clockwise around it."""
+    low, high = result.bounds
+    if rotation == 0.0 and not mirror:
+        return result, low, high
+    center = 0.5 * (low + high)
+    angle = math.radians(rotation)
+    cosine, sine = math.cos(angle), math.sin(angle)
+    rotate = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
+    flip = np.diag([-1.0, 1.0]) if mirror else np.eye(2)
+    matrix = rotate @ flip
 
-def _rotated_90(result: BuildResult) -> BuildResult:
-    return result._transformed(lambda p: p @ _ROTATE_90.T, _ROTATE_90)
+    def point_fn(point):
+        return center + (np.asarray(point, dtype=float) - center) @ matrix.T
+
+    oriented = result._transformed(point_fn, matrix)
+    oriented_low, oriented_high = oriented.bounds
+    return oriented, oriented_low, oriented_high
 
 
 def piece_material_area_mm2(result: BuildResult) -> float:
@@ -40,16 +57,62 @@ def piece_material_area_mm2(result: BuildResult) -> float:
 
 @dataclass
 class FabricPlacement:
-    """One piece placed in the fabric strip (coordinates in millimetres)."""
+    """One piece placed in the fabric strip.
 
-    index: int
-    result: BuildResult          # oriented (possibly rotated 90 deg) piece geometry before the shift
-    original: BuildResult        # original piece geometry
-    rotated: bool
-    row: int
-    shift: np.ndarray            # translation to add to `result` points to place it in the strip
-    low: np.ndarray              # placed bounds minimum (fabric coordinates, mm)
-    high: np.ndarray             # placed bounds maximum (fabric coordinates, mm)
+    ``x`` and ``y`` (project units at construction time) give the top-left
+    corner of the placed bounding box in fabric coordinates: ``x`` runs across
+    the roll width and ``y`` along the roll length.  ``rotation`` is clockwise
+    in degrees around the piece's bounding-box centre; ``mirror=True`` flips
+    the piece horizontally about that centre before rotating.
+
+    The oriented geometry is available as ``result`` and the placed bounds in
+    millimetres as ``low`` and ``high``; ``shift`` translates ``result`` to the
+    roll.
+    """
+
+    original: BuildResult | Piece
+    x: float = 0.0
+    y: float = 0.0
+    rotation: float = 0.0
+    mirror: bool = False
+    index: int = 0
+    row: int = 0
+    result: BuildResult = field(init=False)
+    rotated: bool = field(init=False)
+    shift: np.ndarray = field(init=False)
+    low: np.ndarray = field(init=False)
+    high: np.ndarray = field(init=False)
+
+    def __post_init__(self) -> None:
+        original = self.original
+        if isinstance(original, Piece):
+            original = original.build()
+        elif not isinstance(original, BuildResult):
+            raise TypeError("FabricPlacement expects a Piece or a BuildResult")
+        self.original = original
+        if isinstance(self.x, bool) or not isinstance(self.x, (int, float)):
+            raise ValueError("fabric placement x must be a finite non-negative length")
+        if isinstance(self.y, bool) or not isinstance(self.y, (int, float)):
+            raise ValueError("fabric placement y must be a finite non-negative length")
+        x_raw, y_raw = float(self.x), float(self.y)
+        if not math.isfinite(x_raw) or not math.isfinite(y_raw) or x_raw < 0.0 or y_raw < 0.0:
+            raise ValueError("fabric placement x and y must be finite non-negative lengths")
+        if isinstance(self.rotation, bool) or not isinstance(self.rotation, (int, float)):
+            raise ValueError("fabric placement rotation must be a finite number of degrees")
+        rotation = float(self.rotation)
+        if not math.isfinite(rotation):
+            raise ValueError("fabric placement rotation must be a finite number of degrees")
+        if not isinstance(self.mirror, bool):
+            raise ValueError("fabric placement mirror must be True or False")
+        self.rotation = rotation
+        x_mm, y_mm = to_mm(x_raw), to_mm(y_raw)
+        oriented, oriented_low, oriented_high = _oriented_result(original, rotation, self.mirror)
+        shift = np.array([x_mm - float(oriented_low[0]), y_mm - float(oriented_low[1])], dtype=float)
+        self.result = oriented
+        self.rotated = not math.isclose(rotation % 360.0, 0.0, abs_tol=1e-9)
+        self.shift = shift
+        self.low = oriented_low + shift
+        self.high = oriented_high + shift
 
     @property
     def size(self) -> np.ndarray:
@@ -89,6 +152,51 @@ class FabricLayout:
             return 0.0
         return self.material_area_mm2 / self.area_mm2
 
+    @classmethod
+    def from_placements(
+        cls,
+        fabric_width: float,
+        placements,
+        *,
+        spacing: float = 0.0,
+    ) -> "FabricLayout":
+        """Build a layout from explicit :class:`FabricPlacement` objects.
+
+        ``fabric_width`` and ``spacing`` are in project units.  Each placement
+        must lie inside the roll width (its low/high bounds in millimetres are
+        checked); overlap between placements is not rejected so interactive
+        editors can lay out pieces first and warn separately.  The consumed
+        length is the farthest placed ``high`` bound along the roll.
+        """
+        if isinstance(fabric_width, bool) or not isinstance(fabric_width, (int, float)):
+            raise ValueError("fabric_width must be a positive length")
+        width_mm = to_mm(float(fabric_width))
+        spacing_mm = to_mm(float(spacing))
+        if not math.isfinite(width_mm) or width_mm <= 0.0:
+            raise ValueError("fabric_width must be a positive length")
+        if not math.isfinite(spacing_mm) or spacing_mm < 0.0:
+            raise ValueError("spacing must be a non-negative length")
+        items = list(placements)
+        if not items:
+            raise ValueError("FabricLayout.from_placements() needs at least one placement")
+        normalized: list[FabricPlacement] = []
+        for item in items:
+            if not isinstance(item, FabricPlacement):
+                raise TypeError("FabricLayout.from_placements() expects FabricPlacement objects")
+            if float(item.low[0]) < -1e-7 or float(item.high[0]) > width_mm + 1e-7:
+                raise ValueError(
+                    f"piece '{item.original.name}' ({format_length(item.width, 2)} wide at "
+                    f"{format_length(float(item.low[0]), 2)}) does not fit in the fabric width "
+                    f"{format_length(width_mm, 2)}"
+                )
+            if float(item.low[1]) < -1e-7:
+                raise ValueError(f"fabric placement for '{item.original.name}' has a negative y position")
+            normalized.append(item)
+        for index, item in enumerate(normalized):
+            item.index = index
+        length = max(float(item.high[1]) for item in normalized)
+        return cls(fabric_width=width_mm, length=length, placements=normalized, spacing=spacing_mm)
+
     def summary(self) -> str:
         lines = [
             f"Fabric layout: width {format_length(self.fabric_width, 2)}, "
@@ -126,23 +234,22 @@ class FabricLayout:
                     "width": from_mm(item.width),
                     "height": from_mm(item.height),
                     "rotated": item.rotated,
+                    "rotation": item.rotation,
+                    "mirror": item.mirror,
                     "row": item.row,
                 }
                 for item in self.placements
             ],
         }
 
-    def save_svg(self, path: str | Path, *, margin: float | None = None, title: str | None = None) -> Path:
-        """Render the fabric strip layout to an SVG (1:1 mm viewBox, labels in project units)."""
+    def to_svg_string(self, *, margin: float | None = None, title: str | None = None) -> str:
+        """Render the fabric strip layout as an SVG string (1:1 mm viewBox)."""
         margin_mm = 15.0 if margin is None else to_mm(margin)
         width = self.fabric_width
         length = max(self.length, 1.0)
         page_w = width + 2.0 * margin_mm
         page_h = length + 2.0 * margin_mm + 12.0
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
         dwg = svgwrite.Drawing(
-            str(target),
             size=(f"{page_w:.2f}mm", f"{page_h:.2f}mm"),
             viewBox=f"0 0 {page_w:.2f} {page_h:.2f}",
         )
@@ -218,7 +325,13 @@ class FabricLayout:
                 fill="#111111",
             )
         )
-        dwg.save(pretty=True)
+        return dwg.tostring()
+
+    def save_svg(self, path: str | Path, *, margin: float | None = None, title: str | None = None) -> Path:
+        """Render the fabric strip layout to an SVG file (see `to_svg_string`)."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.to_svg_string(margin=margin, title=title), encoding="utf-8")
         return target
 
 
@@ -228,6 +341,8 @@ def layout_fabric(
     *,
     spacing: float = 0.0,
     allow_rotation: bool = True,
+    lock_grainline: bool = True,
+    use_quantity: bool = True,
 ) -> FabricLayout:
     """Lay pieces out in a fabric strip of `fabric_width` (project units, e.g. 150 cm).
 
@@ -236,8 +351,16 @@ def layout_fabric(
     When a piece does not fit into the remaining space of the current shelf a
     new shelf is started; the total shelf heights give the fabric length
     consumed. With `allow_rotation=True` a piece may be rotated by 90 degrees
-    to fit better. `spacing` is a clearance between pieces and shelves.
-    The layout uses axis-aligned bounding boxes of the cut line.
+    to fit better; with `lock_grainline=True` (default) pieces that have
+    ``grainline`` set are never rotated automatically. `spacing` is a clearance
+    between pieces and shelves. With ``use_quantity=True`` (default) each piece
+    is repeated according to its structured ``quantity`` field; set it to
+    False for one placement per input item. The layout uses axis-aligned
+    bounding boxes of the cut line.
+
+    The result uses :class:`FabricPlacement` objects with explicit x/y/rotation
+    coordinates, so it can be edited or re-created with
+    :meth:`FabricLayout.from_placements`.
     """
     from .svg import Sheet
 
@@ -257,8 +380,17 @@ def layout_fabric(
             normalized.append(item)
         else:
             raise TypeError("layout_fabric() expects Piece or BuildResult objects")
-    width_mm = to_mm(fabric_width)
-    spacing_mm = to_mm(spacing)
+    if use_quantity:
+        expanded: list[BuildResult] = []
+        for result in normalized:
+            expanded.extend([result] * result.quantity)
+        normalized = expanded
+    if isinstance(fabric_width, bool) or not isinstance(fabric_width, (int, float)):
+        raise ValueError("fabric_width must be a positive length")
+    if isinstance(spacing, bool) or not isinstance(spacing, (int, float)):
+        raise ValueError("spacing must be a non-negative length")
+    width_mm = to_mm(float(fabric_width))
+    spacing_mm = to_mm(float(spacing))
     if not math.isfinite(width_mm) or width_mm <= 0.0:
         raise ValueError("fabric_width must be a positive length")
     if not math.isfinite(spacing_mm) or spacing_mm < 0.0:
@@ -268,17 +400,19 @@ def layout_fabric(
     for index, result in enumerate(normalized):
         low, high = result.bounds
         w, h = float(high[0] - low[0]), float(high[1] - low[1])
-        options = []
+        options: list[tuple[float, float, float]] = []
         if w <= width_mm + 1e-9:
-            options.append((w, h, False, result, low, high))
-        if allow_rotation and h <= width_mm + 1e-9:
-            rotated = _rotated_90(result)
-            r_low, r_high = rotated.bounds
-            options.append((h, w, True, rotated, r_low, r_high))
+            options.append((w, h, 0.0))
+        grainline_locked = bool(lock_grainline and result.grainline is not None)
+        if allow_rotation and not grainline_locked and h <= width_mm + 1e-9:
+            options.append((h, w, 90.0))
         if not options:
+            hint = " (rotation locked by grainline)" if grainline_locked and not allow_rotation else ""
+            if grainline_locked and allow_rotation:
+                hint = " (rotation locked by grainline)"
             raise ValueError(
                 f"piece '{result.name}' ({format_length(w, 2)} x {format_length(h, 2)}) is wider than "
-                f"the fabric ({format_length(width_mm, 2)})"
+                f"the fabric ({format_length(width_mm, 2)}){hint}"
             )
         items_info.append((index, result, options))
     items_info.sort(
@@ -294,39 +428,39 @@ def layout_fabric(
     current_y = 0.0
     current_row_height = 0.0
     row_index = 0
-    for index, result, options in items_info:
-        chosen = None
-        if current_x > 1e-9:
-            fitting = [option for option in options if current_x + option[0] <= width_mm + 1e-9]
-            if fitting:
-                fitting.sort(key=lambda option: (max(0.0, option[1] - current_row_height), option[1], option[0]))
-                chosen = fitting[0]
-        if chosen is None:
-            if current_row_height > 0.0 or current_x > 1e-9:
-                current_y += current_row_height + spacing_mm
-                row_index += 1
-            current_x = 0.0
-            current_row_height = 0.0
-            options_sorted = sorted(options, key=lambda option: (option[1], option[0]))
-            chosen = options_sorted[0]
-        option_width, option_height, rotated, oriented, oriented_low, oriented_high = chosen
-        shift = np.array([current_x - float(oriented_low[0]), current_y - float(oriented_low[1])], dtype=float)
-        placed_low = oriented_low + shift
-        placed_high = oriented_high + shift
-        placements.append(
-            FabricPlacement(
-                index=index,
-                result=oriented,
-                original=result,
-                rotated=rotated,
-                row=row_index,
-                shift=shift,
-                low=placed_low,
-                high=placed_high,
+    # FabricPlacement takes x/y in project units; internal coordinates are mm.
+    with using_units("mm"):
+        for index, result, options in items_info:
+            chosen = None
+            if current_x > 1e-9:
+                fitting = [option for option in options if current_x + option[0] <= width_mm + 1e-9]
+                if fitting:
+                    fitting.sort(
+                        key=lambda option: (max(0.0, option[1] - current_row_height), option[1], option[0])
+                    )
+                    chosen = fitting[0]
+            if chosen is None:
+                if current_row_height > 0.0 or current_x > 1e-9:
+                    current_y += current_row_height + spacing_mm
+                    row_index += 1
+                current_x = 0.0
+                current_row_height = 0.0
+                options_sorted = sorted(options, key=lambda option: (option[1], option[0]))
+                chosen = options_sorted[0]
+            option_width, option_height, rotation = chosen
+            placements.append(
+                FabricPlacement(
+                    original=result,
+                    x=current_x,
+                    y=current_y,
+                    rotation=rotation,
+                    mirror=False,
+                    index=index,
+                    row=row_index,
+                )
             )
-        )
-        current_x += option_width + spacing_mm
-        current_row_height = max(current_row_height, option_height)
+            current_x += option_width + spacing_mm
+            current_row_height = max(current_row_height, option_height)
     total_length = current_y + current_row_height
     placements.sort(key=lambda item: (item.low[1], item.low[0], item.index))
     for new_index, item in enumerate(placements):

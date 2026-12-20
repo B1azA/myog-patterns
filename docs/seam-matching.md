@@ -58,7 +58,8 @@ Invalid results, edge indices, ranges or labels raise `ValueError`.
 match_seams(part_a, part_b, *, tolerance=0.0, warn=True, strict=False) -> SeamMatch
 ```
 
-- `tolerance` - allowed absolute length difference in mm (default `0`).
+- `tolerance` - allowed absolute length difference, given in the **current
+  project unit** at call time (default `0`) and converted internally to mm.
 - If `|length_b - length_a| <= tolerance`, the seam matches.
 - Otherwise the function emits a `SeamMismatchWarning` (subclass of
   `UserWarning`) with the message when `warn=True` (default), and raises
@@ -70,9 +71,9 @@ The returned `SeamMatch` has:
 | Attribute | Meaning |
 | --- | --- |
 | `part_a`, `part_b` | The compared `SeamPart` objects. |
-| `length_a`, `length_b` | Stitch lengths in mm. |
-| `difference` | `length_b - length_a` in mm (signed). |
-| `tolerance` | Tolerance used. |
+| `length_a`, `length_b` | Stitch lengths stored in mm. |
+| `difference` | `length_b - length_a` stored in mm (signed). |
+| `tolerance` | Tolerance used, stored in mm. |
 | `matched` | `True` / `False`; `bool(match)` is the same. |
 | `message` | Human-readable match or mismatch message. |
 | `suggest_notches(...)` | Suggest matching notch placements (see below). |

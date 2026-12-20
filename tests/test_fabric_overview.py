@@ -125,7 +125,7 @@ def test_layout_fabric_units_and_exports(tmp_path):
 def overview_sheet() -> Sheet:
     sheet = Sheet(title="Overview test")
     panel = (
-        Piece("panel", label="Panel", qty=2, material="silnylon")
+        Piece("panel", label="Panel", qty="Cut 2x", material="silnylon")
         .start((0, 0))
         .line_to((100, 0), allowance=5, notches=[0.5], label="top")
         .line_to((100, 60), allowance=5, label="side")

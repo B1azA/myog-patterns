@@ -87,6 +87,16 @@ class _Placed:
     high: np.ndarray
 
 
+@dataclass(frozen=True)
+class _PlacementSpec:
+    """Explicit sheet placement inputs (already converted to mm)."""
+
+    x: float
+    y: float
+    rotation: float = 0.0
+    mirror: bool = False
+
+
 class Sheet:
     """Places pattern pieces in a grid and renders them to an SVG sheet (mm units)."""
 
@@ -141,8 +151,65 @@ class Sheet:
         self.cut_color = cut_color
         self.fold_color = fold_color
         self._results: list[BuildResult] = []
+        self._placements: list[_PlacementSpec | None] = []
 
-    def add(self, piece: Piece | BuildResult) -> BuildResult:
+    @staticmethod
+    def _validate_placement(position, rotation, mirror) -> _PlacementSpec:
+        if not isinstance(mirror, bool):
+            raise ValueError("mirror must be True or False")
+        if isinstance(rotation, bool) or not isinstance(rotation, (int, float)):
+            raise ValueError("rotation must be a finite number of degrees")
+        rotation_value = float(rotation)
+        if not math.isfinite(rotation_value):
+            raise ValueError("rotation must be a finite number of degrees")
+        try:
+            values = list(position)
+        except TypeError:
+            raise ValueError("position must be a pair (x, y) of non-negative lengths") from None
+        if len(values) != 2:
+            raise ValueError("position must be a pair (x, y) of non-negative lengths")
+        converted: list[float] = []
+        for value in values:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("position coordinates must be finite non-negative lengths")
+            number = float(value)
+            if not math.isfinite(number) or number < 0.0:
+                raise ValueError("position coordinates must be finite and non-negative")
+            converted.append(to_mm(number))
+        return _PlacementSpec(x=converted[0], y=converted[1], rotation=rotation_value, mirror=mirror)
+
+    def add(
+        self,
+        piece: Piece | BuildResult,
+        *,
+        position: tuple[float, float] | None = None,
+        rotation: float = 0.0,
+        mirror: bool = False,
+    ) -> BuildResult:
+        """Add a piece to the sheet, either automatically or at an explicit position.
+
+        Without ``position`` the sheet uses the automatic grid layout.  With
+        ``position=(x, y)`` (project units) it switches to manual layout and
+        cannot be mixed with automatic placements.  ``x`` and ``y`` give the
+        top-left corner of the transformed piece's bounding box relative to the
+        top-left of the sheet content area.  ``rotation`` is clockwise in
+        degrees around the piece's bounding-box centre; ``mirror=True`` flips
+        the piece horizontally about the same centre before rotating.
+        """
+        if position is None and (rotation != 0.0 or mirror):
+            raise ValueError("Sheet.add(): rotation and mirror require an explicit position=(x, y)")
+        spec = None if position is None else self._validate_placement(position, rotation, mirror)
+        if self._placements:
+            has_auto = any(existing is None for existing in self._placements)
+            has_manual = any(existing is not None for existing in self._placements)
+            if spec is not None and has_auto:
+                raise ValueError(
+                    "Sheet.add(): cannot mix automatic and explicit placements on one sheet"
+                )
+            if spec is None and has_manual:
+                raise ValueError(
+                    "Sheet.add(): cannot mix automatic and explicit placements on one sheet"
+                )
         if isinstance(piece, Piece):
             result = piece.build()
         elif isinstance(piece, BuildResult):
@@ -152,7 +219,61 @@ class Sheet:
         if any(existing.name == result.name for existing in self._results):
             raise ValueError(f"Sheet already contains a piece named {result.name!r}")
         self._results.append(result)
+        self._placements.append(spec)
         return result
+
+    @property
+    def manual_layout(self) -> bool:
+        """True when pieces were added with explicit positions."""
+        return bool(self._placements) and all(spec is not None for spec in self._placements)
+
+    @staticmethod
+    def _oriented_result(
+        result: BuildResult, rotation: float, mirror: bool
+    ) -> tuple[BuildResult, np.ndarray, np.ndarray]:
+        low, high = result.bounds
+        if rotation == 0.0 and not mirror:
+            return result, low, high
+        center = 0.5 * (low + high)
+        angle = math.radians(rotation)
+        cosine, sine = math.cos(angle), math.sin(angle)
+        rotate = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
+        flip = np.diag([-1.0, 1.0]) if mirror else np.eye(2)
+        matrix = rotate @ flip
+
+        def point_fn(point):
+            return center + (np.asarray(point, dtype=float) - center) @ matrix.T
+
+        oriented = result._transformed(point_fn, matrix)
+        oriented_low, oriented_high = oriented.bounds
+        return oriented, oriented_low, oriented_high
+
+    def _manual_layout(self) -> tuple[list[_Placed], float, float, float, float]:
+        placed: list[_Placed] = []
+        content_width = 0.0
+        content_height = 0.0
+        for result, spec in zip(self._results, self._placements):
+            assert spec is not None
+            oriented, low, high = self._oriented_result(result, spec.rotation, spec.mirror)
+            shift = np.array([spec.x - float(low[0]), spec.y - float(low[1])], dtype=float)
+            placed.append(_Placed(result=oriented, shift=shift, low=low, high=high))
+            width = float(high[0] - low[0])
+            height = float(high[1] - low[1])
+            extent_width = width
+            extent_height = height
+            if self.show_length_table:
+                extent_width = max(extent_width, _table_width(oriented))
+                extent_height += _table_extra_height(oriented)
+            content_width = max(content_width, spec.x + extent_width)
+            content_height = max(content_height, spec.y + extent_height)
+
+        sheet_width = self.margin * 2.0 + content_width
+        footer = self._calibration_size() if self.calibration_square else 0.0
+        if footer > 0.0:
+            sheet_height = self.margin + content_height + self.gap + footer + self.margin
+        else:
+            sheet_height = self.margin * 2.0 + content_height
+        return placed, sheet_width, sheet_height, content_width, content_height
 
     def _layout(self) -> tuple[list[_Placed], float, float, float, float]:
         """Compute piece placements and sheet dimensions.
@@ -162,6 +283,8 @@ class Sheet:
         count = len(self._results)
         if count == 0:
             raise ValueError("Sheet has no pieces; call add() first")
+        if self.manual_layout:
+            return self._manual_layout()
         cols = count if self.columns is None else min(self.columns, count)
         rows = int(math.ceil(count / cols))
 
@@ -221,12 +344,9 @@ class Sheet:
     def _calibration_size() -> float:
         return 50.8 if get_units() == "in" else 50.0
 
-    def save(self, path: str | Path) -> Path:
+    def _svg_drawing(self) -> svgwrite.Drawing:
         placed, sheet_width, sheet_height, _content_width, content_height = self._layout()
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
         dwg = svgwrite.Drawing(
-            str(target),
             size=(f"{sheet_width:.2f}mm", f"{sheet_height:.2f}mm"),
             viewBox=f"0 0 {sheet_width:.2f} {sheet_height:.2f}",
         )
@@ -236,8 +356,16 @@ class Sheet:
             self._draw_piece(dwg, item)
         if self.calibration_square:
             self._draw_footer(dwg, self.margin + content_height + self.gap)
+        return dwg
 
-        dwg.save(pretty=True)
+    def to_svg(self) -> str:
+        """Render the sheet as an SVG string without writing any file."""
+        return self._svg_drawing().tostring()
+
+    def save(self, path: str | Path) -> Path:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.to_svg(), encoding="utf-8")
         return target
 
     def save_pdf(self, path: str | Path) -> Path:
@@ -246,11 +374,36 @@ class Sheet:
 
         return save_full_pdf(self, path)
 
+    def render_tiled_pages(
+        self,
+        *,
+        page: str = "A4",
+        orientation: str = "portrait",
+        overlap: float | None = None,
+        printable_margin: float | None = None,
+    ):
+        """Render tiled print pages as SVG strings without writing files."""
+        from .tiling import render_tiled_pages
+
+        return render_tiled_pages(
+            self,
+            page=page,
+            orientation=orientation,
+            overlap=overlap,
+            printable_margin=printable_margin,
+        )
+
     def save_tiled(self, directory: str | Path, **kwargs):
         """Split the sheet into printable pages (SVG pages and a multipage PDF)."""
         from .tiling import save_tiled
 
         return save_tiled(self, directory, **kwargs)
+
+    def to_dxf(self, *, include_text: bool = True, units: str | None = None) -> str:
+        """Export the sheet layout as an ASCII DXF (R12) string."""
+        from .dxf import sheet_to_dxf
+
+        return sheet_to_dxf(self, include_text=include_text, units=units)
 
     def save_dxf(self, path: str | Path, *, include_text: bool = True, units: str | None = None) -> Path:
         """Export the sheet layout to an ASCII DXF (R12) file."""
@@ -263,13 +416,36 @@ class Sheet:
         """Built results of the pieces added to the sheet."""
         return list(self._results)
 
-    def fabric_layout(self, fabric_width: float, *, spacing: float = 0.0, allow_rotation: bool = True):
+    def fabric_layout(
+        self,
+        fabric_width: float,
+        *,
+        spacing: float = 0.0,
+        allow_rotation: bool = True,
+        lock_grainline: bool = True,
+        use_quantity: bool = True,
+    ):
         """Lay the sheet pieces out in a fabric strip of the given width (project units)."""
         from .fabric import layout_fabric
 
-        return layout_fabric(self._results, fabric_width, spacing=spacing, allow_rotation=allow_rotation)
+        return layout_fabric(
+            self._results,
+            fabric_width,
+            spacing=spacing,
+            allow_rotation=allow_rotation,
+            lock_grainline=lock_grainline,
+            use_quantity=use_quantity,
+        )
 
-    def overview(self, *, fabric_width: float | None = None, fabric_spacing: float = 0.0, allow_rotation: bool = True):
+    def overview(
+        self,
+        *,
+        fabric_width: float | None = None,
+        fabric_spacing: float = 0.0,
+        allow_rotation: bool = True,
+        lock_grainline: bool = True,
+        use_quantity: bool = True,
+    ):
         """Build an overview table of all pieces with optional fabric consumption."""
         from .overview import build_overview
 
@@ -278,6 +454,8 @@ class Sheet:
             fabric_width=fabric_width,
             fabric_spacing=fabric_spacing,
             allow_rotation=allow_rotation,
+            lock_grainline=lock_grainline,
+            use_quantity=use_quantity,
         )
 
     def save_csv(self, path: str | Path, *, fabric_width: float | None = None, **kwargs) -> Path:
@@ -326,6 +504,8 @@ class Sheet:
         if result.grainline:
             self._draw_grainline(dwg, group, item)
         self._draw_metadata(dwg, group, item)
+        if result.annotations:
+            self._draw_annotations(dwg, group, item)
         if self.show_points:
             self._draw_points(dwg, group, item)
         if self.show_length_table:
@@ -652,6 +832,23 @@ class Sheet:
                 )
             )
             cursor += height
+
+    def _draw_annotations(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        shift = item.shift
+        for annotation in item.result.annotations:
+            x = round(float(annotation.point[0] + shift[0]), 3)
+            y = round(float(annotation.point[1] + shift[1]), 3)
+            attributes = dict(
+                insert=(x, y),
+                text_anchor=annotation.anchor,
+                font_size=str(annotation.size),
+                font_family="sans-serif",
+                fill=annotation.color,
+                class_="annotation",
+            )
+            if annotation.rotation:
+                attributes["transform"] = f"rotate({annotation.rotation:g} {x} {y})"
+            group.add(dwg.text(annotation.text, **attributes))
 
     def _draw_length_table(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
         result = item.result

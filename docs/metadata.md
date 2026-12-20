@@ -10,10 +10,11 @@ pouch_half = (
     Piece(
         "pouch_half",
         label="Pouch half (fold)",   # text shown on the sheet, defaults to name
-        qty=1,                        # int -> "Cut 1x"; a string is used as given
+        quantity=2,                   # structured quantity (int, default 1)
+        qty="Cut 2x",                 # display text; optional override
         on_fold=True,                 # adds a "Cut on fold" note
         material="silnylon",
-        note="Cut 1x on fold",
+        note="Cut 2x on fold",
         grainline="vertical",         # "vertical" / "v" or "horizontal" / "h"
     )
     .start((0, 0))
@@ -27,15 +28,24 @@ pouch_half = (
 | Argument | Type | Meaning / rendering |
 | --- | --- | --- |
 | `label` | `str` | Name shown in the middle of the piece and in `summary()`. Defaults to `name`. |
-| `qty` | `int`, `str` or `None` | Quantity note. An integer `n` becomes `"Cut {n}x"`; a string is used as given (e.g. `"Cut 2x"`). |
+| `quantity` | `int` or `None` | Structured quantity used by fabric layout, overview totals and specs. Must be a positive integer (default `1`). When omitted, a legacy integer `qty=n` (not a bool) derives `quantity=n`; a string `qty` leaves `quantity=1`. |
+| `qty` | `int`, `str` or `None` | Display quantity text. An integer `n` becomes `"Cut {n}x"`; a string is used as given (e.g. `"Cut 2x"`). When `qty` is omitted and `quantity > 1`, `qty` becomes `"Cut {quantity}x"`. |
 | `on_fold` | `bool` | Marks the piece as cut on fold: adds a blue "Cut on fold" line to the metadata block. |
 | `material` | `str` | Rendered as `"Material: ..."`. |
 | `note` | `str` | Rendered as `"Note: ..."`. |
 | `grainline` | `"vertical"`, `"v"`, `"horizontal"`, `"h"` or `None` | Draws a double-headed grainline arrow inside the piece with a small "grain" label. |
 
-Invalid values (for example `qty=0`, `qty=True`, `qty=2.5`, a non-string
-`material`, or an unknown `grainline`) raise `ValueError`. Empty strings are
-treated as `None`.
+`qty` and `quantity` are separate: `qty` is only the text shown on the sheet
+and in summaries, while `quantity` is the structured copy count. For example
+`Piece("p", quantity=2)` sets `quantity=2` and `qty="Cut 2x"`,
+`Piece("p", qty=2)` also derives `quantity=2` and `qty="Cut 2x"`, while
+`Piece("p", qty="Cut 2x")` keeps `quantity=1` unless `quantity=...` is passed
+explicitly. `Piece("p", qty="Two panels", quantity=2)` keeps the custom display
+text and quantity `2`.
+
+Invalid values (for example `quantity=0`, `quantity=1.5`, `quantity=True`,
+`qty=0`, `qty=True`, `qty=2.5`, a non-string `material`, or an unknown
+`grainline`) raise `ValueError`. Empty strings are treated as `None`.
 
 ### Fold edges
 
@@ -53,7 +63,7 @@ A fold edge usually has `allowance=0` so the cut line stays on the fold line.
 Piece 'pouch_half' (Pouch half (fold)) - closed
   size stitch+cut: 65.00 x 95.00 mm
   stitch area: ...
-  quantity: Cut 1x
+  quantity: Cut 2x
   material: silnylon
   cut on fold
   grainline: vertical
@@ -78,11 +88,12 @@ Piece 'pouch_half' (Pouch half (fold)) - closed
 | `join_style`, `miter_limit` | Join settings copied from the piece. |
 | `outward_sign` | `+1` or `-1`: outward normal is `outward_sign * left_normal(travel_direction)`. Automatic for closed loops, from `offset_side` for open pieces. |
 | `notches` | List of `NotchMark` marks on the stitch line. |
-| `qty`, `on_fold`, `material`, `note`, `grainline` | Metadata copied from the piece. |
+| `qty`, `quantity`, `on_fold`, `material`, `note`, `grainline` | Metadata copied from the piece (`quantity` is the structured copy count; `qty` is display text). |
 | `holes` | List of nested `BuildResult` objects for holes/windows (see [Holes and darts](holes-and-darts.md)). |
 | `darts` | List of `Dart` objects marked on the piece. |
-| `bounds` | `(min_xy, max_xy)` of stitch and cut points together. |
-| `size` | `max_xy - min_xy` (width, height including seam allowance). |
+| `annotations` | List of free `Annotation` objects added with `add_annotation(...)` (see [Annotations](annotations.md)). |
+| `bounds` | `(min_xy, max_xy)` of stitch and cut points together, expanded by conservative annotation extents when annotations are present. |
+| `size` | `max_xy - min_xy` (width, height including seam allowance and annotations). |
 | `area` | Enclosed area of the stitch line in mm² (closed pieces only, otherwise 0; holes are not subtracted). |
 
 Methods:
@@ -93,6 +104,9 @@ Methods:
   its `NotchMark` (see [Notches](notches.md)).
 - `add_dart(edge, at=..., distance=..., width=..., depth=..., apex=..., label=...)`
   - add a dart and return its `Dart` (see [Holes and darts](holes-and-darts.md)).
+- `add_annotation(text, at, *, size=None, rotation=0.0, anchor="start",
+  color="#222222")` - add free text and return its `Annotation` (see
+  [Annotations](annotations.md)).
 - `edge_length(edge, start=0.0, end=1.0)` - stitch length of an edge or its part.
 - `seam_part(edge, start=0.0, end=1.0, label=None)` and
   `match_seam(edge, other, other_edge, ...)` - seam matching helpers (see
@@ -101,6 +115,12 @@ Methods:
 - `translated(dx, dy)`, `rotated(angle_deg, origin=(0, 0))`,
   `mirrored(axis="x", at=0.0)`, `mirror_join(axis="x", at=0.0)` - see
   [Symmetry and transforms](symmetry-and-transforms.md).
+
+`renamed()` and the transform methods return fully independent copies: arrays,
+edges, joints, notches, darts, holes and annotations are deep-copied, so
+mutating a copy (for example editing a nested edge or adding a notch/dart/
+annotation) does not affect the original or sibling copies. `quantity` is
+preserved by `renamed()` and all transforms.
 
 ## `EdgeInfo`
 
@@ -143,3 +163,15 @@ See [Notches](notches.md#how-notches-are-evaluated-and-drawn) for all fields.
 See [Holes, windows and darts](holes-and-darts.md#darts-buildresultadd_dart) for
 all fields (`edge`, `edge_letter`, `at`, `distance`, `width`, `depth`,
 `point_a`, `point_b`, `center`, `apex`, `label`, `leg_lengths`).
+
+## `Annotation`
+
+See [Free text annotations](annotations.md#api) for all fields (`text`,
+`point`, `size`, `rotation`, `anchor`, `color`).
+
+## Serialization
+
+`Piece.to_spec()` / `Piece.from_spec()` and `build_from_spec()` serialize and
+rebuild pieces, metadata, holes, post-build operations and annotations as a
+versioned JSON dictionary with canonical millimetre lengths; see
+[Piece spec](piece-spec.md).

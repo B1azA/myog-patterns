@@ -41,7 +41,7 @@ result = panel.build()
 | Argument | Meaning |
 | --- | --- |
 | `contour` | A **closed** `Piece` (any connection types, corner radii, notches, fold flags, per-edge allowances) or a sequence of at least three `(x, y)` points for a straight polygon. A repeated closing point in the point list is accepted and ignored. |
-| `allowance` | Optional override in mm applied to **all** edges of the hole (including fillet arcs). When omitted, a contour `Piece` uses its own edge allowances; a point polygon uses `0`. |
+| `allowance` | Optional override applied to **all** edges of the hole (including fillet arcs), given in the current project unit at call time and stored internally in mm. When omitted, a contour `Piece` uses its own edge allowances; a point polygon uses `0`. |
 | `label` | Name of the hole shown in the summary. For a contour `Piece` the label defaults to the piece label. |
 | `join_style` | Optional override (`"miter"`, `"bevel"`, `"round"`) for the hole cut line. |
 | `miter_limit` | Optional override for the hole cut line miter limit. |
@@ -100,8 +100,11 @@ On the sheet:
 - the piece summary lists every hole with its size and edges.
 
 Transforms (`translated`, `rotated`, `mirrored`, `renamed`) transform holes
-together with the outer piece. `mirror_join` is not supported for pieces with
-holes (holes can only be built on closed pieces).
+together with the outer piece and deep-copy hole arrays and edges so the copies
+are fully independent. `mirror_join` is not supported for pieces with holes
+(holes can only be built on closed pieces). In a
+[piece spec](piece-spec.md), hole allowances and coordinates are canonical
+millimetres.
 
 ## Darts (`BuildResult.add_dart`)
 
@@ -128,11 +131,14 @@ cover.add_dart(edge=4, distance=40, width=14, apex=(96, 78), label="apex dart")
 | Argument | Meaning |
 | --- | --- |
 | `edge` | Zero-based index of the edge whose stitch line holds the dart opening. |
-| `at` / `distance` | Centre of the opening: a fraction `0..1` of the edge length, or millimetres from the edge start. Give exactly one. |
-| `width` | Width of the opening in mm along the stitch edge, centred on `at`/`distance` (half on each side). Must fit inside the edge. |
-| `depth` | Perpendicular depth of the apex inside the piece from the edge centre in mm. Give exactly one of `depth` or `apex`. |
-| `apex` | Explicit `(x, y)` apex point. It must lie on the inner side of the edge and, for closed pieces, inside the piece. |
+| `at` / `distance` | Centre of the opening: a fraction `0..1` of the edge length, or a distance from the edge start in the **current project unit** at call time (stored internally in mm). Give exactly one. |
+| `width` | Width of the opening along the stitch edge, in the current project unit at call time (stored internally in mm), centred on `at`/`distance` (half on each side). Must fit inside the edge. |
+| `depth` | Perpendicular depth of the apex inside the piece from the edge centre, in the current project unit at call time (stored internally in mm). Give exactly one of `depth` or `apex`. |
+| `apex` | Explicit `(x, y)` apex point in the current project unit at call time (stored internally in mm). It must lie on the inner side of the edge and, for closed pieces, inside the piece. |
 | `label` | Optional text drawn near the dart and shown in the summary. |
+
+With `set_units("cm")`, `width=2`, `depth=3` and `apex=(9.6, 7.8)` are all
+interpreted in centimetres for that call.
 
 The opening endpoints lie on the stitch curve at `centre - width/2` and
 `centre + width/2` along the edge (arc length), so darts also work on curves.
@@ -144,8 +150,8 @@ The returned `Dart` (also stored in `result.darts`) has:
 | Field | Meaning |
 | --- | --- |
 | `edge`, `edge_letter` | Edge index and its letter. |
-| `at`, `distance` | Centre of the opening (fraction, mm). |
-| `width`, `depth` | Opening width and perpendicular depth in mm. |
+| `at`, `distance` | Centre of the opening (fraction; distance stored in mm). |
+| `width`, `depth` | Opening width and perpendicular depth stored in mm. |
 | `point_a`, `point_b` | Opening endpoints on the stitch line (`point_a` toward the edge start). |
 | `center` | Point on the stitch line at the opening centre. |
 | `apex` | Apex point inside the piece. |
@@ -159,9 +165,11 @@ the edge, apex not on the inner side, or (for closed pieces) apex outside the
 piece all raise `ValueError`.
 
 Darts are transformed together with the piece by `translated`, `rotated` and
-`mirrored`. `mirror_join` mirrors darts as well: every dart on the half piece
-gets a twin on the mirrored edge with the opening endpoints swapped and the
-apex mirrored.
+`mirrored` (deep-copied, so transformed copies are independent).
+`mirror_join` mirrors darts as well: every dart on the half piece gets a twin
+on the mirrored edge with the opening endpoints swapped and the apex mirrored.
+In a [piece spec](piece-spec.md), dart distances, widths, depths and apex
+coordinates are canonical millimetres.
 
 On the sheet darts are drawn as two solid lines from the opening ends to the
 apex (class `dart`), a dashed centre line (class `dart-center`) and an optional

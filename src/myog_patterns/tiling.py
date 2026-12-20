@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import io
 import math
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -66,6 +66,9 @@ class TiledPage:
     x0: float
     y0: float
     svg_path: Path | None = None
+    svg: str | None = None
+    page_width: float = 0.0
+    page_height: float = 0.0
 
 
 @dataclass
@@ -229,11 +232,9 @@ def _render_tile(
     columns: int,
     rows: int,
     overlap: float,
-    output_path: Path,
     sheet_name: str,
-) -> None:
+) -> str:
     dwg = svgwrite.Drawing(
-        str(output_path),
         size=(f"{page_width:.2f}mm", f"{page_height:.2f}mm"),
         viewBox=f"0 0 {page_width:.2f} {page_height:.2f}",
     )
@@ -466,6 +467,24 @@ def _render_tile(
                     )
                 )
             cursor += height
+        # free text annotations
+        for annotation in result.annotations:
+            point = annotation.point + shift
+            if not _inside(point, tile_rect, pad=1.0):
+                continue
+            x = round(float(point[0]), 3)
+            y = round(float(point[1]), 3)
+            attributes = dict(
+                insert=(x, y),
+                text_anchor=annotation.anchor,
+                font_size=str(annotation.size),
+                font_family="sans-serif",
+                fill=annotation.color,
+                class_="annotation",
+            )
+            if annotation.rotation:
+                attributes["transform"] = f"rotate({annotation.rotation:g} {x} {y})"
+            group.add(dwg.text(annotation.text, **attributes))
         # point markers
         if sheet.show_points:
             for joint in result.joints:
@@ -606,16 +625,19 @@ def _render_tile(
             class_="print-instruction",
         )
     )
-    # 50 mm scale check bar in the top right margin
+    # Scale check bar in the top right margin (50 mm / 5 cm / 2 in)
+    unit = get_units()
+    check_mm = 50.8 if unit == "in" else 50.0
+    check_label = {"mm": "50 mm check", "cm": "5 cm check", "in": "2 in check"}[unit]
     bar_x1 = page_width - margin
-    bar_x0 = bar_x1 - 50.0
+    bar_x0 = bar_x1 - check_mm
     bar_y = top_baseline - 1.0
     frame.add(dwg.line(start=(bar_x0, bar_y), end=(bar_x1, bar_y), stroke="#000000", stroke_width=0.25))
     for bx in (bar_x0, bar_x1):
         frame.add(dwg.line(start=(bx, bar_y - 1.5), end=(bx, bar_y + 1.5), stroke="#000000", stroke_width=0.25))
     frame.add(
         dwg.text(
-            "50 mm check",
+            check_label,
             insert=(round(bar_x0 - 1.5, 3), round(bar_y - 0.4, 3)),
             text_anchor="end",
             font_size="2.5",
@@ -636,28 +658,36 @@ def _render_tile(
         )
     )
     dwg.add(frame)
-    dwg.save(pretty=True)
+    return dwg.tostring()
 
 
-def save_tiled(
+@dataclass
+class _TiledPlan:
+    page_name: str
+    page_width: float
+    page_height: float
+    margin: float
+    tile_w: float
+    tile_h: float
+    overlap: float
+    columns: int
+    rows: int
+    xs: list[float]
+    ys: list[float]
+    placed: list
+    sheet_width: float
+    sheet_height: float
+    sheet_name: str
+
+
+def _plan_tiled(
     sheet: Sheet,
-    directory: str | Path,
     *,
     page: str = "A4",
     orientation: str = "portrait",
     overlap: float | None = None,
     printable_margin: float | None = None,
-    pdf: bool = True,
-    svg: bool = True,
-    filename_prefix: str = "page",
-) -> TiledOutput:
-    """Split the sheet into pages of the chosen paper size for home printing.
-
-    Each page is rendered at 1:1 scale with registration marks, a 50 mm scale
-    check, page/tile numbers and a "Print at 100%" instruction. Explicit
-    `overlap` and `printable_margin` values are given in the project unit;
-    when omitted they default to 5 mm and 10 mm (physical).
-    """
+) -> _TiledPlan:
     page_name, paper_w, paper_h = resolve_paper(page)
     orientation_key = str(orientation).strip().lower()
     if orientation_key in ("landscape", "l"):
@@ -688,91 +718,176 @@ def save_tiled(
     ys = [0.0]
     while ys[-1] + tile_h < sheet_height - 1e-6:
         ys.append(ys[-1] + step_y)
-    columns, rows = len(xs), len(ys)
-    page_count = columns * rows
-    output_dir = Path(directory)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    sheet_name = sheet.title or "myog-patterns sheet"
-
-    output = TiledOutput(
-        directory=output_dir,
+    return _TiledPlan(
         page_name=page_name,
         page_width=page_w,
         page_height=page_h,
-        columns=columns,
-        rows=rows,
+        margin=margin_mm,
+        tile_w=tile_w,
+        tile_h=tile_h,
         overlap=overlap_mm,
-        printable_margin=margin_mm,
+        columns=len(xs),
+        rows=len(ys),
+        xs=xs,
+        ys=ys,
+        placed=placed,
+        sheet_width=sheet_width,
+        sheet_height=sheet_height,
+        sheet_name=sheet.title or "myog-patterns sheet",
     )
 
-    temp_context = None
-    svg_output_dir = output_dir
-    if not svg and pdf:
-        temp_context = tempfile.TemporaryDirectory(prefix="myog_tiled_")
-        svg_output_dir = Path(temp_context.name)
-    try:
-        page_index = 0
-        for row_index, y0 in enumerate(ys):
-            for column_index, x0 in enumerate(xs):
-                page_index += 1
-                svg_path = svg_output_dir / f"{filename_prefix}_{page_index:03d}.svg"
-                _render_tile(
-                    sheet,
-                    placed,
-                    sheet_width,
-                    sheet_height,
-                    page_w,
-                    page_h,
-                    margin_mm,
-                    tile_w,
-                    tile_h,
-                    x0,
-                    y0,
-                    page_index,
-                    page_count,
-                    column_index,
-                    row_index,
-                    columns,
-                    rows,
-                    overlap_mm,
-                    svg_path,
-                    sheet_name,
-                )
-                page = TiledPage(
+
+def _render_plan_pages(sheet: Sheet, plan: _TiledPlan) -> list[TiledPage]:
+    pages: list[TiledPage] = []
+    page_count = plan.columns * plan.rows
+    page_index = 0
+    for row_index, y0 in enumerate(plan.ys):
+        for column_index, x0 in enumerate(plan.xs):
+            page_index += 1
+            svg = _render_tile(
+                sheet,
+                plan.placed,
+                plan.sheet_width,
+                plan.sheet_height,
+                plan.page_width,
+                plan.page_height,
+                plan.margin,
+                plan.tile_w,
+                plan.tile_h,
+                x0,
+                y0,
+                page_index,
+                page_count,
+                column_index,
+                row_index,
+                plan.columns,
+                plan.rows,
+                plan.overlap,
+                plan.sheet_name,
+            )
+            pages.append(
+                TiledPage(
                     index=page_index,
                     column=column_index,
                     row=row_index,
                     x0=x0,
                     y0=y0,
-                    svg_path=svg_path if svg else None,
+                    svg=svg,
+                    page_width=plan.page_width,
+                    page_height=plan.page_height,
                 )
-                output.pages.append(page)
-                if svg:
-                    output.svg_paths.append(svg_path)
-        if pdf:
-            pdf_path = output_dir / f"{filename_prefix}_tiled.pdf"
-            _pages_to_pdf([svg_output_dir / f"{filename_prefix}_{i:03d}.svg" for i in range(1, page_count + 1)], pdf_path, page_w, page_h)
-            output.pdf_path = pdf_path
-    finally:
-        if temp_context is not None:
-            temp_context.cleanup()
+            )
+    return pages
+
+
+def render_tiled_pages(
+    sheet: Sheet,
+    *,
+    page: str = "A4",
+    orientation: str = "portrait",
+    overlap: float | None = None,
+    printable_margin: float | None = None,
+) -> list[TiledPage]:
+    """Render tiled print pages as SVG strings without writing any files.
+
+    Each returned :class:`TiledPage` carries its ``svg`` markup, page
+    dimensions in millimetres and its tile position.  Explicit ``overlap`` and
+    ``printable_margin`` values use the project unit just like :func:`save_tiled`.
+    """
+    plan = _plan_tiled(
+        sheet,
+        page=page,
+        orientation=orientation,
+        overlap=overlap,
+        printable_margin=printable_margin,
+    )
+    return _render_plan_pages(sheet, plan)
+
+
+def save_tiled(
+    sheet: Sheet,
+    directory: str | Path,
+    *,
+    page: str = "A4",
+    orientation: str = "portrait",
+    overlap: float | None = None,
+    printable_margin: float | None = None,
+    pdf: bool = True,
+    svg: bool = True,
+    filename_prefix: str = "page",
+) -> TiledOutput:
+    """Split the sheet into pages of the chosen paper size for home printing.
+
+    Each page is rendered at 1:1 scale with registration marks, a 50 mm scale
+    check, page/tile numbers and a "Print at 100%" instruction. Explicit
+    `overlap` and `printable_margin` values are given in the project unit;
+    when omitted they default to 5 mm and 10 mm (physical).
+    """
+    if pdf:
+        _require_pdf_deps()
+    plan = _plan_tiled(
+        sheet,
+        page=page,
+        orientation=orientation,
+        overlap=overlap,
+        printable_margin=printable_margin,
+    )
+    output_dir = Path(directory)
+    if svg or pdf:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    output = TiledOutput(
+        directory=output_dir,
+        page_name=plan.page_name,
+        page_width=plan.page_width,
+        page_height=plan.page_height,
+        columns=plan.columns,
+        rows=plan.rows,
+        overlap=plan.overlap,
+        printable_margin=plan.margin,
+    )
+    pages = _render_plan_pages(sheet, plan)
+    for page in pages:
+        filename = f"{filename_prefix}_{page.index:03d}.svg"
+        if svg:
+            svg_path = output_dir / filename
+            svg_path.write_text(page.svg or "", encoding="utf-8")
+            page.svg_path = svg_path
+            output.svg_paths.append(svg_path)
+        output.pages.append(page)
+    if pdf:
+        pdf_path = output_dir / f"{filename_prefix}_tiled.pdf"
+        _pages_to_pdf([page.svg or "" for page in pages], pdf_path, plan.page_width, plan.page_height)
+        output.pdf_path = pdf_path
     return output
 
 
-def _pages_to_pdf(svg_paths: list[Path], pdf_path: Path, page_w_mm: float, page_h_mm: float) -> None:
+_PDF_INSTALL_HINT = (
+    "PDF export requires the optional 'pdf' extra (reportlab, svglib and lxml). "
+    "Install it with: pip install \"myog-patterns[pdf]\" "
+    "or, in the source checkout, run: uv sync --extra pdf"
+)
+
+
+def _require_pdf_deps():
+    """Import PDF dependencies lazily and raise a helpful error when missing."""
     try:
         from reportlab.graphics import renderPDF
         from reportlab.pdfgen import canvas
         from svglib.svglib import svg2rlg
-    except ImportError as exc:  # pragma: no cover - dependencies are declared
-        raise RuntimeError("PDF export needs reportlab and svglib installed") from exc
+    except ImportError as exc:
+        raise RuntimeError(_PDF_INSTALL_HINT) from exc
+    return renderPDF, canvas, svg2rlg
+
+
+def _pages_to_pdf(svg_pages: list[str], pdf_path: Path, page_w_mm: float, page_h_mm: float) -> None:
+    renderPDF, canvas, svg2rlg = _require_pdf_deps()
     point = 72.0 / 25.4
     pdf_canvas = canvas.Canvas(str(pdf_path), pagesize=(page_w_mm * point, page_h_mm * point))
     pdf_canvas.setTitle("myog-patterns tiled pattern sheet")
-    for svg_path in svg_paths:
-        drawing = svg2rlg(str(svg_path))
+    for svg_page in svg_pages:
+        drawing = svg2rlg(io.BytesIO(svg_page.encode("utf-8")))
         if drawing is None:
-            raise RuntimeError(f"Failed to convert {svg_path} to PDF drawing")
+            raise RuntimeError("Failed to convert a tiled SVG page to a PDF drawing")
         scale_x = (page_w_mm * point) / drawing.width if drawing.width else 1.0
         scale_y = (page_h_mm * point) / drawing.height if drawing.height else 1.0
         pdf_canvas.saveState()
@@ -784,19 +899,12 @@ def _pages_to_pdf(svg_paths: list[Path], pdf_path: Path, page_w_mm: float, page_
 
 
 def save_full_pdf(sheet: Sheet, path: str | Path) -> Path:
-    """Render the whole (untiled) sheet to a single-page PDF."""
-    try:
-        from reportlab.graphics import renderPDF
-        from svglib.svglib import svg2rlg
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError("PDF export needs reportlab and svglib installed") from exc
+    """Render the whole (untiled) sheet to a single-page PDF (needs the pdf extra)."""
+    renderPDF, _canvas, svg2rlg = _require_pdf_deps()
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="myog_pdf_") as tmp:
-        svg_path = Path(tmp) / "sheet.svg"
-        sheet.save(svg_path)
-        drawing = svg2rlg(str(svg_path))
-        if drawing is None:
-            raise RuntimeError("Failed to convert the sheet SVG to a PDF drawing")
-        renderPDF.drawToFile(drawing, str(target), title=sheet.title or "myog-patterns sheet")
+    drawing = svg2rlg(io.BytesIO(sheet.to_svg().encode("utf-8")))
+    if drawing is None:
+        raise RuntimeError("Failed to convert the sheet SVG to a PDF drawing")
+    renderPDF.drawToFile(drawing, str(target), title=sheet.title or "myog-patterns sheet")
     return target

@@ -49,7 +49,12 @@ What `mirror_join` does:
   as usual;
 - mirrors darts: every dart on the half piece gets a twin on the mirrored edge
   (opening endpoints swapped, apex mirrored);
-- copies all metadata (`qty`, `material`, `note`, `grainline`, `on_fold`).
+- copies all metadata (`qty`, `quantity`, `material`, `note`, `grainline`,
+  `on_fold`).
+
+Existing annotations are copied unchanged by `mirror_join()` at their original
+coordinates (not mirrored or duplicated); add annotations to the joined result
+afterwards if needed.
 
 `mirror_join` cannot be combined with holes: holes are only supported on
 closed pieces, and a half piece for `mirror_join` must be open.
@@ -81,8 +86,13 @@ closed half piece and use `fold=True` on the edge lying on the fold - see
 
 `translated`, `rotated` and `mirrored` return a **new independent**
 `BuildResult`; the original is not modified. Stitch line, cut line, edges,
-edge metadata (`info["center"]` etc.), joints, notches, holes, darts, tangents,
-normals and piece metadata are all transformed.
+edge metadata (`info["center"]` etc.), joints, notches, holes, darts,
+annotations, tangents, normals and piece metadata are all transformed.
+Arrays, edges, joints, notches, darts, holes and annotations are deep-copied
+for every transform and for `renamed()`, so editing one copy never changes the
+original or another copy. Annotations move and rotate with the piece, but under
+a mirror their rotation is left unchanged so the text stays readable (see
+[Annotations](annotations.md)).
 
 ```python
 result = piece.build()
@@ -113,7 +123,7 @@ sheet.add(result.mirrored("y", at=0).translated(15, 0).renamed("pouch_flipped", 
 
 `renamed(name, label=None)` returns a copy with a new `name` (the SVG group id)
 and optionally a new `label` shown on the sheet. The default keeps the old
-label.
+label. Structured `quantity` and all other metadata are preserved.
 
 Notes:
 

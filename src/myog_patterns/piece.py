@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy as _copy
 import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -102,6 +103,42 @@ def _normalize_notches(notches) -> list[Notch]:
         else:
             raise ValueError(f"notches must contain fractions (0..1) or Notch objects, got {item!r}")
     return result
+
+
+@dataclass(frozen=True)
+class Annotation:
+    """Free text note placed in piece coordinates (stored in millimetres)."""
+
+    text: str
+    point: np.ndarray
+    size: float
+    rotation: float = 0.0
+    anchor: str = "start"
+    color: str = "#222222"
+
+    def describe(self) -> str:
+        return f"annotation {self.text!r} at ({format_length(float(self.point[0]), 1)}, {format_length(float(self.point[1]), 1)})"
+
+
+_ANNOTATION_CHAR_WIDTH = 0.62
+
+
+def annotation_bounds(annotation: Annotation) -> tuple[np.ndarray, np.ndarray]:
+    """Conservative bounding box of an annotation in piece coordinates (mm)."""
+    width = max(len(annotation.text), 1) * annotation.size * _ANNOTATION_CHAR_WIDTH
+    if annotation.anchor == "middle":
+        x0, x1 = -0.5 * width, 0.5 * width
+    elif annotation.anchor == "end":
+        x0, x1 = -width, 0.0
+    else:
+        x0, x1 = 0.0, width
+    y0, y1 = -0.8 * annotation.size, 0.25 * annotation.size
+    corners = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=float)
+    angle = math.radians(float(annotation.rotation))
+    cosine, sine = math.cos(angle), math.sin(angle)
+    rotate = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
+    points = np.asarray(annotation.point, dtype=float) + corners @ rotate.T
+    return points.min(axis=0), points.max(axis=0)
 
 
 @dataclass
@@ -263,16 +300,22 @@ class BuildResult:
     outward_sign: float = 1.0
     notches: list[NotchMark] = field(default_factory=list)
     qty: str | None = None
+    quantity: int = 1
     on_fold: bool = False
     material: str | None = None
     note: str | None = None
     grainline: str | None = None
     holes: list["BuildResult"] = field(default_factory=list)
     darts: list[Dart] = field(default_factory=list)
+    annotations: list[Annotation] = field(default_factory=list)
 
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
-        all_pts = np.vstack([self.stitch, self.cut])
+        parts = [self.stitch, self.cut]
+        for annotation in self.annotations:
+            low, high = annotation_bounds(annotation)
+            parts.extend((low[None, :], high[None, :]))
+        all_pts = np.vstack(parts)
         return all_pts.min(axis=0), all_pts.max(axis=0)
 
     @property
@@ -413,6 +456,60 @@ class BuildResult:
         self.darts.append(dart)
         return dart
 
+    # ------------------------------------------------------------ annotations
+
+    def add_annotation(
+        self,
+        text: str,
+        at,
+        *,
+        size: float | None = None,
+        rotation: float = 0.0,
+        anchor: str = "start",
+        color: str = "#222222",
+    ) -> Annotation:
+        """Add a free single-line text annotation and return it.
+
+        ``at=(x, y)``, explicit ``size`` and ``rotation`` use project units /
+        degrees at call time; when ``size`` is omitted it defaults to 4 mm
+        (physical).  ``anchor`` is ``"start"``, ``"middle"`` or ``"end"`` and
+        follows the usual SVG text-anchor convention at the insertion point.
+        """
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("annotation text must be a non-empty string")
+        clean_text = text.strip()
+        if "\n" in clean_text or "\r" in clean_text:
+            raise ValueError("annotation text must be a single line")
+        point = _input_point(at)
+        if size is None:
+            size_mm = 4.0
+        else:
+            if isinstance(size, bool) or not isinstance(size, (int, float)):
+                raise ValueError("annotation size must be a positive length")
+            raw_size = float(size)
+            if not math.isfinite(raw_size) or raw_size <= 0.0:
+                raise ValueError("annotation size must be a positive length")
+            size_mm = to_mm(raw_size)
+        if isinstance(rotation, bool) or not isinstance(rotation, (int, float)):
+            raise ValueError("annotation rotation must be a finite number of degrees")
+        rotation_value = float(rotation)
+        if not math.isfinite(rotation_value):
+            raise ValueError("annotation rotation must be a finite number of degrees")
+        if anchor not in ("start", "middle", "end"):
+            raise ValueError("annotation anchor must be 'start', 'middle' or 'end'")
+        if not isinstance(color, str) or not color.strip():
+            raise ValueError("annotation color must be a non-empty string")
+        annotation = Annotation(
+            text=clean_text,
+            point=point,
+            size=size_mm,
+            rotation=rotation_value,
+            anchor=anchor,
+            color=color,
+        )
+        self.annotations.append(annotation)
+        return annotation
+
     # ----------------------------------------------------------------- seams
 
     def edge_length(self, edge: int, start: float = 0.0, end: float = 1.0) -> float:
@@ -463,22 +560,24 @@ class BuildResult:
             name=self.name,
             label=self.label,
             closed=self.closed,
-            stitch=self.stitch,
-            cut=self.cut,
-            edges=self.edges,
-            joints=self.joints,
+            stitch=self.stitch.copy(),
+            cut=self.cut.copy(),
+            edges=_copy.deepcopy(self.edges),
+            joints=_copy.deepcopy(self.joints),
             warnings=list(self.warnings),
             join_style=self.join_style,
             miter_limit=self.miter_limit,
             outward_sign=self.outward_sign,
-            notches=list(self.notches),
+            notches=_copy.deepcopy(self.notches),
             qty=self.qty,
+            quantity=self.quantity,
             on_fold=self.on_fold,
             material=self.material,
             note=self.note,
             grainline=self.grainline,
-            holes=list(self.holes),
-            darts=list(self.darts),
+            holes=_copy.deepcopy(self.holes),
+            darts=_copy.deepcopy(self.darts),
+            annotations=_copy.deepcopy(self.annotations),
         )
         values.update(overrides)
         return BuildResult(**values)
@@ -560,6 +659,23 @@ class BuildResult:
             )
             for dart in self.darts
         ]
+        det_sign = 1.0 if float(np.linalg.det(linear)) >= 0.0 else -1.0
+        if det_sign > 0.0:
+            rotation_delta = math.degrees(math.atan2(float(linear[1, 0]), float(linear[0, 0])))
+        else:
+            # Mirrored annotations move with the piece but stay readable.
+            rotation_delta = 0.0
+        new_annotations = [
+            Annotation(
+                text=annotation.text,
+                point=tp(annotation.point),
+                size=annotation.size,
+                rotation=annotation.rotation + rotation_delta,
+                anchor=annotation.anchor,
+                color=annotation.color,
+            )
+            for annotation in self.annotations
+        ]
         return self._copy(
             name=self.name if name is None else name,
             stitch=tp(self.stitch),
@@ -571,6 +687,7 @@ class BuildResult:
             warnings=list(self.warnings),
             holes=new_holes,
             darts=new_darts,
+            annotations=new_annotations,
         )
 
     def translated(self, dx: float, dy: float) -> "BuildResult":
@@ -887,6 +1004,12 @@ def _normalize_qty(value) -> str | None:
     raise ValueError("qty must be a positive integer, a string or None")
 
 
+def _check_quantity(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("quantity must be a positive integer")
+    return value
+
+
 def _optional_text(value, name: str) -> str | None:
     if value is None:
         return None
@@ -929,6 +1052,7 @@ class Piece:
         tolerance: float = 0.02,
         offset_side: Side = "left",
         qty=None,
+        quantity: int | None = None,
         on_fold: bool = False,
         material: str | None = None,
         note: str | None = None,
@@ -951,6 +1075,12 @@ class Piece:
         self.tolerance = float(tolerance)
         self.offset_side = offset_side
         self.qty = _normalize_qty(qty)
+        if quantity is None:
+            self.quantity = qty if isinstance(qty, int) and not isinstance(qty, bool) else 1
+        else:
+            self.quantity = _check_quantity(quantity)
+        if self.qty is None and self.quantity > 1:
+            self.qty = f"Cut {self.quantity}x"
         self.on_fold = bool(on_fold)
         self.material = _optional_text(material, "material")
         self.note = _optional_text(note, "note")
@@ -960,6 +1090,21 @@ class Piece:
         self._steps: list[_Step] = []
         self._closed = False
         self._holes: list[dict[str, Any]] = []
+
+    # ----------------------------------------------------------- serialization
+
+    def to_spec(self) -> dict[str, Any]:
+        """Return a versioned, JSON-serializable builder specification (canonical mm)."""
+        from .spec import piece_to_spec
+
+        return piece_to_spec(self)
+
+    @classmethod
+    def from_spec(cls, spec: dict[str, Any]) -> "Piece":
+        """Rebuild a Piece builder from a versioned spec (see `build_from_spec`)."""
+        from .spec import piece_from_spec
+
+        return piece_from_spec(spec)
 
     # ------------------------------------------------------------------ builder
 
@@ -1610,6 +1755,7 @@ class Piece:
             outward_sign=outward_sign,
             notches=notches,
             qty=self.qty,
+            quantity=self.quantity,
             on_fold=self.on_fold,
             material=self.material,
             note=self.note,

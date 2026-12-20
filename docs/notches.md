@@ -27,8 +27,10 @@ panel.add_notch(edge=2, distance=20, label="bottom") # edge 2 = bottom line
 
 - `at` - fraction of the edge's stitch length, between `0` and `1`
   (`0.5` = the middle of the edge),
-- `distance` - distance in millimetres from the **start** of the edge
-  (the start is the point where the previous connection ended).
+- `distance` - distance from the **start** of the edge (the start is the point
+  where the previous connection ended), given in the **current project unit**
+  at call time and stored internally in millimetres. With `set_units("cm")`,
+  `distance=3` means 3 cm (30 mm).
 
 `label` is an optional text drawn next to the notch on the sheet.
 
@@ -73,7 +75,8 @@ print(mark.edge_letter, mark.point, mark.normal, mark.distance)
 ```
 
 - `edge` is the zero-based edge index (`result.edges[edge]`).
-- Use exactly one of `at` (fraction `0..1`) or `distance` (mm).
+- Use exactly one of `at` (fraction `0..1`) or `distance` (current project
+  unit at call time; converted and stored in mm).
 - `distance` greater than the edge length raises `ValueError`.
 
 Notches added after `sheet.add(result)` are rendered too, because the sheet
@@ -88,7 +91,7 @@ Each notch is stored as a `NotchMark` on `result.notches` with:
 | `edge` | Edge index. |
 | `edge_letter` | Display letter of the edge (`A`, `B`, ...). |
 | `at` | Fraction along the edge (0..1). |
-| `distance` | Distance from the edge start in mm. |
+| `distance` | Distance from the edge start, stored internally in mm. |
 | `point` | Point on the stitch line. |
 | `tangent` | Unit travel direction of the edge at the notch. |
 | `normal` | Unit outward normal (towards the cut line) at the notch. |
@@ -123,3 +126,7 @@ Notches are transformed together with the piece by `translated`, `rotated` and
 - A notch `distance` longer than its edge raises `ValueError` during
   `build()` (or in `add_notch`).
 - `add_notch` with an invalid edge index raises `ValueError`.
+
+In a [piece spec](piece-spec.md), notch distances are always canonical
+millimetres; `Piece.to_spec()` converts stored values from the project unit to
+millimetres.

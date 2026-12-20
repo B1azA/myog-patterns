@@ -8,6 +8,10 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
 
@@ -17,7 +21,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --extra pdf --python ${{ matrix.python }}
 
       - name: Run tests
         run: uv run pytest
@@ -36,10 +40,66 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --extra pdf
 
       - name: Run all example scripts
         run: |
           for script in examples/*.py; do
             uv run python "$script"
           done
+
+  wheel-no-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Build wheel
+        run: uv build
+
+      - name: Install wheel without the pdf extra
+        run: |
+          uv venv /tmp/myog-no-pdf --python 3.12
+          uv pip install --python /tmp/myog-no-pdf/bin/python dist/*.whl
+
+      - name: Verify base import, string exports and helpful PDF error
+        run: |
+          /tmp/myog-no-pdf/bin/python - <<'PY'
+          import importlib.util
+          from pathlib import Path
+
+          import myog_patterns as mp
+
+          for name in ("reportlab", "svglib", "lxml"):
+              assert importlib.util.find_spec(name) is None, name
+
+          sheet = mp.Sheet()
+          sheet.add(
+              mp.Piece("panel")
+              .start((0, 0))
+              .line_to((100, 0), allowance=0)
+              .line_to((100, 50), allowance=0)
+              .close(allowance=0)
+          )
+          assert sheet.to_svg().startswith("<svg")
+          assert sheet.to_dxf().endswith("0\nEOF\n")
+          assert sheet.render_tiled_pages(page="A6")[0].svg
+          assert sheet.overview().to_csv_string().startswith("name,label")
+          for call in (
+              lambda: sheet.save_pdf("/tmp/should-not-exist.pdf"),
+              lambda: sheet.save_tiled("/tmp/should-not-exist", page="A6"),
+          ):
+              try:
+                  call()
+              except RuntimeError as exc:
+                  assert "myog-patterns[pdf]" in str(exc)
+              else:
+                  raise SystemExit("expected a PDF extra error")
+          assert not Path("/tmp/should-not-exist.pdf").exists()
+          assert not Path("/tmp/should-not-exist").exists()
+          print("base wheel without pdf extra works")
+          PY

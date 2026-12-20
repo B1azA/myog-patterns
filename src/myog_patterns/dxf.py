@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -91,27 +92,30 @@ class _DxfWriter:
         self.point(10, float(x1), float(y1))
         self.point(11, float(x2), float(y2))
 
-    def text(self, layer: str, x: float, y: float, height: float, value: str) -> None:
+    def text(
+        self, layer: str, x: float, y: float, height: float, value: str, rotation: float = 0.0
+    ) -> None:
         safe = value.replace("\n", " ")
         self.pair(0, "TEXT")
         self.pair(8, layer)
         self.point(10, float(x), float(y))
         self.pair(40, _num(height))
         self.pair(1, safe)
+        if rotation:
+            self.pair(50, _num(rotation))
         self.pair(7, "STANDARD")
 
     def dump(self) -> str:
         return "\n".join(self.lines) + "\n"
 
 
-def export_dxf(
+def sheet_to_dxf(
     source,
-    path: str | Path,
     *,
     include_text: bool = True,
     units: str | None = None,
-) -> Path:
-    """Export pattern pieces to an ASCII DXF (R12) file.
+) -> str:
+    """Return pattern pieces as an ASCII DXF (R12) string without file I/O.
 
     `source` may be a `Sheet` (pieces are exported at their sheet layout
     positions) or any `Piece`, `BuildResult` or iterable of them (placed into a
@@ -199,9 +203,39 @@ def export_dxf(
             center_x = 0.5 * float(low[0] + high[0]) + shift[0]
             center_y = 0.5 * float(low[1] + high[1]) + shift[1]
             writer.text("LABEL", x_form(center_x), y_form(center_y), 4.0 / factor, result.label)
+            for annotation in result.annotations:
+                width = max(len(annotation.text), 1) * annotation.size * 0.62
+                if annotation.anchor == "middle":
+                    offset = -0.5 * width
+                elif annotation.anchor == "end":
+                    offset = -width
+                else:
+                    offset = 0.0
+                angle = np.radians(float(annotation.rotation))
+                x_mm = float(annotation.point[0] + shift[0]) + math.cos(angle) * offset
+                y_mm = float(annotation.point[1] + shift[1]) + math.sin(angle) * offset
+                writer.text(
+                    "LABEL",
+                    x_form(x_mm),
+                    y_form(y_mm),
+                    annotation.size / factor,
+                    annotation.text,
+                    rotation=annotation.rotation,
+                )
 
     writer.finish()
+    return writer.dump()
+
+
+def export_dxf(
+    source,
+    path: str | Path,
+    *,
+    include_text: bool = True,
+    units: str | None = None,
+) -> Path:
+    """Export pattern pieces to an ASCII DXF (R12) file (see `sheet_to_dxf`)."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(writer.dump(), encoding="utf-8")
+    target.write_text(sheet_to_dxf(source, include_text=include_text, units=units), encoding="utf-8")
     return target
