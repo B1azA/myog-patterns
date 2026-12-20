@@ -81,6 +81,10 @@ uv run pytest                        # run the test suite
 uv run mkdocs serve                  # browse the documentation locally
 ```
 
+Versioning: during early development versions are `0.0.x` and increase with
+each batch of changes (tagged `v0.0.1`, `v0.0.2`, ...). `0.1.0` is reserved for
+the first finished prototype; from then on regular semantic versioning applies.
+
 Use it in another uv project (replace the URL with your fork if needed):
 
 ```bash
