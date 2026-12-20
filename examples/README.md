@@ -18,3 +18,8 @@ Run any of them with `uv run python examples/<script>.py` from the repository ro
 | `10_window_hole.py` | Holes/windows via `Piece.add_hole` (Piece contour and point polygon), cut offset inward |
 | `11_darts.py` | Darts via `BuildResult.add_dart` (fraction, distance + explicit apex) |
 | `12_seam_matching.py` | Seam matching, mismatch report and suggested matching notches |
+| `13_units_cm.py` | Project units `cm` (inputs, summary, SVG labels, table, calibration square) |
+| `14_print_tiled.py` | Tiled A4 printing with registration marks and PDF (`save_tiled`, `save_pdf`) |
+| `15_dxf_export.py` | DXF export with layers (`save_dxf`) |
+| `16_fabric_layout.py` | Fabric strip layout on a 150 cm roll with consumption estimate |
+| `17_overview_csv_json.py` | Overview table, fabric consumption, CSV and JSON export |

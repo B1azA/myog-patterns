@@ -1,0 +1,112 @@
+# Tiled printing, PDF and DXF export
+
+## Tiled printing for home printers (`Sheet.save_tiled`)
+
+A full sheet is one large SVG - great for a plotter, but too big for a home
+printer. `Sheet.save_tiled(directory, ...)` splits the sheet into pages of a
+chosen paper format at 1:1 scale:
+
+```python
+sheet = Sheet(columns=1, gap=20, title="Tiled print example")
+# ... add pieces ...
+
+tiled = sheet.save_tiled(
+    "print/",
+    page="A4",              # A0..A6, Letter, Legal, Tabloid, Ledger, Executive
+    orientation="portrait", # or "landscape"
+    overlap=None,           # None = 5 mm physical; or a value in the project unit
+    printable_margin=None,  # None = 10 mm physical; or a value in the project unit
+    pdf=True,               # also write a multipage PDF
+    svg=True,               # write one SVG per page
+    filename_prefix="page",
+)
+print(tiled.summary())
+print(tiled.page_count, tiled.columns, tiled.rows, tiled.pdf_path)
+```
+
+What you get in `directory`:
+
+- `page_001.svg`, `page_002.svg`, ... - one printable page per tile, unless
+  `svg=False`;
+- `page_tiled.pdf` - all pages in one multipage PDF, unless `pdf=False`
+  (PDF conversion uses `reportlab` and `svglib`, which are project
+  dependencies).
+
+How the pages are built:
+
+- Paper size: `A0` 841 x 1189 mm, `A1` 594 x 841, `A2` 420 x 594, `A3`
+  297 x 420, `A4` 210 x 297, `A5` 148 x 210, `A6` 105 x 148, `Letter`
+  215.9 x 279.4, `Legal` 215.9 x 355.6, `Tabloid` 279.4 x 431.8, `Ledger`
+  431.8 x 279.4, `Executive` 184.15 x 266.7 (portrait; `landscape` swaps
+  width and height). Names are case-insensitive; `PAPER_SIZES_MM` lists all
+  formats and `resolve_paper("a4")` returns `("A4", 210.0, 297.0)`.
+- Each page has a printable tile area of `page - 2 * printable_margin`. Adjacent
+  tiles overlap by `overlap` millimetres so you can align and tape them.
+- Content is clipped to the tile area (lines are clipped at the page boundary
+  without drawing artificial border lines); text labels are drawn on the tile
+  where their anchor lies.
+- **Registration marks**: crosses at the four corners of the tile area plus
+  centre marks at the top and bottom tile edges (class `reg-mark`).
+- **Instruction** in the top margin:
+  `Print at 100% (actual size) / Tisknout 100 %  -  page N/M (column c/C, row r/R)`.
+- A **50 mm check bar** in the top right margin ("50 mm check") to verify the
+  print scale.
+- Bottom margin info: sheet title, tile column/row, overlap and a reminder to
+  align the registration marks and tape overlapping pages.
+- Page counts and tile starts are in the returned `TiledOutput`:
+  `directory`, `page_name`, `page_width`, `page_height`, `columns`, `rows`,
+  `overlap`, `printable_margin`, `pages` (`TiledPage` with `index`, `column`,
+  `row`, `x0`, `y0`, `svg_path`), `svg_paths`, `pdf_path`, `page_count`,
+  `summary()`.
+
+Print the pages at **100 % / actual size** (disable "fit to page" scaling) and
+check the 50 mm bar. `overlap` and `printable_margin`, when given explicitly,
+are in the project unit; when omitted they default to 5 mm and 10 mm physical.
+
+PDF only (no SVG files left behind):
+
+```python
+sheet.save_tiled("print/", page="A4", pdf=True, svg=False)
+```
+
+## Whole sheet as PDF (`Sheet.save_pdf`)
+
+For plotters or digital sharing the whole untiled sheet can be written as a
+single-page PDF:
+
+```python
+sheet.save_pdf("sheet.pdf")
+```
+
+The SVG sheet is converted to PDF with `reportlab` + `svglib`.
+
+## DXF export (`Sheet.save_dxf`, `export_dxf`)
+
+`Sheet.save_dxf(path, include_text=True, units=None)` writes an ASCII DXF R12
+file of the sheet layout (pieces at their sheet positions):
+
+```python
+sheet.save_dxf("pattern.dxf")                    # project unit, with text labels
+sheet.save_dxf("pattern_mm.dxf", units="mm")     # explicit unit override
+sheet.save_dxf("cut_only.dxf", include_text=False)
+```
+
+- **Layers**: `CUT` (outer cut line and hole cut lines), `STITCH` (stitch line
+  and hole stitch lines), `NOTCH` (notch ticks), `FOLD` (fold edges), `DART`
+  (dart legs and centre lines) and `LABEL` (piece labels).
+- Closed outlines are exported as closed `POLYLINE` entities, open pieces as
+  open polylines; notches and darts are `LINE` entities; labels are `TEXT`.
+- **Units**: coordinates and layer geometry are written in the project unit
+  (or `units="mm"|"cm"|"inch"`); the header sets `$INSUNITS` (mm = 4, cm = 5,
+  inch = 1) and `$MEASUREMENT` (1 metric, 0 imperial).
+- **Y axis** is converted from SVG y-down to the CAD y-up convention
+  (`y_dxf = sheet_height - y_svg`), so the shapes keep their orientation as seen
+  on the sheet.
+- Notches and darts follow the sheet display settings (`show_notches`,
+  `show_darts`).
+- `export_dxf(source, path, ...)` also accepts a `Piece`, a `BuildResult` or a
+  list of them (placed into a temporary row layout) instead of a `Sheet`.
+- Unsupported units raise `ValueError`.
+
+The DXF intentionally contains no dimensions, table or metadata block; it is
+meant for laser cutters, plotters and CAM.

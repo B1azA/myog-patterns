@@ -56,9 +56,25 @@ sheet.save("pattern.svg")
   independent transformed copies.
 - **Metadata**: `qty`, `on_fold`, `material`, `note`, `grainline`, and fold
   edges (`fold=True`) rendered on the sheet.
+- **Units**: project-wide `set_units("mm" | "cm" | "inch")` / `using_units(...)`;
+  inputs are interpreted in the project unit and all drawings, reports and
+  exports display that unit.
 - **SVG sheet**: grid layout, cut line, dashed stitch line, labels, metadata,
   notches, fold lines, grainline arrow, length table, point labels and a
-  50 x 50 mm calibration square.
+  calibration square.
+- **Tiled printing + PDF**: `Sheet.save_tiled(...)` splits the sheet into pages
+  of a chosen paper format (A0-A6, Letter, Legal, ...) at 1:1 with registration
+  marks, a "Print at 100 %" instruction and a 50 mm check bar; writes SVG pages
+  and a multipage PDF. `Sheet.save_pdf(...)` writes the whole sheet as one PDF.
+- **DXF export**: `Sheet.save_dxf(...)` / `export_dxf(...)` writes an ASCII DXF
+  R12 with layers CUT, STITCH, NOTCH, FOLD, DART and LABEL, in project units.
+- **Fabric layout**: `layout_fabric(pieces, fabric_width, ...)` places pieces in
+  a strip (roll) of the given width, optionally rotated by 90 degrees, and
+  estimates fabric length and utilization; `FabricLayout.save_svg(...)` renders
+  the strip.
+- **Overview + CSV/JSON**: `sheet.overview(...)` lists pieces with dimensions,
+  areas, perimeters, edge lengths, holes, darts and total/fabric consumption;
+  `save_csv()` and `save_json()` export the table.
 - **Validation**: clear `ValueError` messages for invalid allowances, radii
   that do not fit, impossible tangent arcs, cyclic tangent dependencies,
   allowances larger than a reflex arc radius, notches outside an edge, and more.
@@ -91,6 +107,9 @@ uv add --editable ../myog-patterns
 - [Symmetry and transforms](symmetry-and-transforms.md) - `mirror_join`, `translated`, `rotated`, `mirrored`, `renamed`.
 - [Metadata and results](metadata.md) - piece metadata, fold edges, `BuildResult`, `EdgeInfo`, `JointInfo`, `NotchMark`.
 - [SVG sheets](sheets.md) - `Sheet` options and everything that is rendered.
+- [Units](units.md) - project units mm / cm / inch, formatting and conversions.
+- [Tiled printing and export](printing-and-export.md) - A4-A0/Letter tiled pages, PDF and DXF export.
+- [Fabric layout and overview](fabric-and-overview.md) - fabric strip packing, consumption estimate, overview CSV/JSON.
 - [Low-level curves](low-level-curves.md) - direct use of `Line`, `Parabola`, `Catenary`, `CircularArc`, `TangentArc`, `Biarc`.
 - [Examples](examples.md) - the runnable scripts in `examples/`.
 
@@ -104,7 +123,12 @@ src/myog_patterns/
   offset.py     # per-edge offsets and corner joins (cut line)
   piece.py      # Piece builder, corner rounding, notches, holes, darts, metadata, transforms, BuildResult
   seams.py      # seam length matching and notch suggestions
+  units.py      # project units (mm / cm / inch) and formatting helpers
   svg.py        # Sheet layout and SVG rendering
+  tiling.py     # tiled printing pages, registration marks, multipage PDF
+  dxf.py        # ASCII DXF R12 export
+  fabric.py     # fabric strip layout and utilization
+  overview.py   # overview table and CSV/JSON export
 examples/       # short focused example scripts
 tests/          # pytest test suite
 docs/           # this documentation (MkDocs)

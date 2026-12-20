@@ -33,9 +33,15 @@ from .geometry import (
     wrap_angle,
 )
 from .offset import build_cut_polyline
+from .units import format_area, format_length, to_mm, unit_factor
 
 JoinStyle = Literal["miter", "bevel", "round"]
 Side = Literal["left", "right"]
+
+
+def _input_point(value) -> np.ndarray:
+    """Validate a (x, y) point given in project units and return it in millimetres."""
+    return as_point(value) * unit_factor()
 
 
 def edge_letter(index: int) -> str:
@@ -57,7 +63,8 @@ class Notch:
 
     Give exactly one of:
       at       - position as a fraction (0..1) of the edge's stitch length
-      distance - position in mm from the start of the edge
+      distance - position in the current project unit from the start of the edge
+                 (stored internally in millimetres)
     """
 
     at: float | None = None
@@ -66,17 +73,17 @@ class Notch:
 
     def __post_init__(self) -> None:
         if (self.at is None) == (self.distance is None):
-            raise ValueError("Notch needs exactly one of 'at' (fraction 0..1) or 'distance' (mm)")
+            raise ValueError("Notch needs exactly one of 'at' (fraction 0..1) or 'distance' (length)")
         if self.at is not None:
             value = float(self.at)
             if not math.isfinite(value) or not 0.0 <= value <= 1.0:
                 raise ValueError(f"Notch 'at' must be a fraction between 0 and 1, got {self.at!r}")
             object.__setattr__(self, "at", value)
         if self.distance is not None:
-            value = float(self.distance)
-            if not math.isfinite(value) or value < 0.0:
-                raise ValueError(f"Notch 'distance' must be a non-negative number of mm, got {self.distance!r}")
-            object.__setattr__(self, "distance", value)
+            raw = float(self.distance)
+            if not math.isfinite(raw) or raw < 0.0:
+                raise ValueError(f"Notch 'distance' must be a non-negative length, got {self.distance!r}")
+            object.__setattr__(self, "distance", to_mm(raw))
         if self.label is not None and not isinstance(self.label, str):
             raise ValueError("Notch label must be a string or None")
 
@@ -112,7 +119,7 @@ class NotchMark:
     edge_letter: str = ""
 
     def describe(self) -> str:
-        text = f"notch {self.edge_letter} at {self.distance:.1f} mm ({self.at * 100:.0f}%)"
+        text = f"notch {self.edge_letter} at {format_length(self.distance, 1)} ({self.at * 100:.0f}%)"
         if self.label:
             text += f" '{self.label}'"
         return text
@@ -141,8 +148,8 @@ class Dart:
 
     def describe(self) -> str:
         text = (
-            f"dart {self.edge_letter} at {self.distance:.1f} mm, width {self.width:g} mm, "
-            f"depth {self.depth:.1f} mm"
+            f"dart {self.edge_letter} at {format_length(self.distance, 1)}, "
+            f"width {format_length(self.width, None)}, depth {format_length(self.depth, 1)}"
         )
         if self.label:
             text += f" '{self.label}'"
@@ -191,14 +198,18 @@ class EdgeInfo:
         return edge_letter(self.index)
 
     def describe(self) -> str:
-        parts = [f"{self.name} [{self.kind}]", f"length {self.length:.2f} mm", f"allowance {self.allowance:g} mm"]
+        parts = [
+            f"{self.name} [{self.kind}]",
+            f"length {format_length(self.length, 2)}",
+            f"allowance {format_length(self.allowance, None)}",
+        ]
         if self.kind == "biarc":
             radii = self.info.get("radii", ())
-            parts.append("R=" + "/".join(f"{r:.2f}" if r is not None else "line" for r in radii) + " mm")
+            parts.append("R=" + "/".join(format_length(r, 2) if r is not None else "line" for r in radii))
         elif "radius" in self.info:
-            parts.append(f"R={self.info['radius']:.2f} mm")
+            parts.append(f"R={format_length(self.info['radius'], 2)}")
         if "sag" in self.info:
-            parts.append(f"sag={self.info['sag']:g} mm")
+            parts.append(f"sag={format_length(self.info['sag'], None)}")
         if self.fold:
             parts.append("fold")
         return ", ".join(parts)
@@ -289,10 +300,11 @@ class BuildResult:
             if not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
                 raise ValueError(f"Notch 'at' must be a fraction between 0 and 1, got {at!r}")
         else:
-            value = float(distance)
+            value = to_mm(float(distance))
             if not math.isfinite(value) or value < 0.0 or value > info.length + 1e-7:
                 raise ValueError(
-                    f"Notch distance {distance!r} mm is outside edge {info.letter} (length {info.length:.2f} mm)"
+                    f"Notch distance {distance!r} is outside edge {info.letter} "
+                    f"(length {format_length(info.length, 2)})"
                 )
             fraction = min(max(value / info.length, 0.0), 1.0)
         point, tangent = _locate_on_polyline(info.points, fraction)
@@ -337,9 +349,9 @@ class BuildResult:
             raise ValueError("add_dart() needs exactly one of 'at' (fraction 0..1) or 'distance' (mm)")
         if (depth is None) == (apex is None):
             raise ValueError("add_dart() needs exactly one of 'depth' (mm) or 'apex' (x, y)")
-        width_value = float(width)
+        width_value = to_mm(float(width))
         if not math.isfinite(width_value) or width_value <= 0.0:
-            raise ValueError("Dart width must be a positive number of mm")
+            raise ValueError("Dart width must be a positive length")
         if label is not None and not isinstance(label, str):
             raise ValueError("Dart label must be a string or None")
         info = self.edges[int(edge)]
@@ -350,18 +362,19 @@ class BuildResult:
                 raise ValueError(f"Dart 'at' must be a fraction between 0 and 1, got {at!r}")
             centre_distance = fraction * length
         else:
-            centre_distance = float(distance)
+            centre_distance = to_mm(float(distance))
             if not math.isfinite(centre_distance) or centre_distance < 0.0 or centre_distance > length + 1e-7:
                 raise ValueError(
-                    f"Dart distance {distance!r} mm is outside edge {info.letter} (length {length:.2f} mm)"
+                    f"Dart distance {distance!r} is outside edge {info.letter} "
+                    f"(length {format_length(length, 2)})"
                 )
             centre_distance = min(max(centre_distance, 0.0), length)
         start_distance = centre_distance - 0.5 * width_value
         end_distance = centre_distance + 0.5 * width_value
         if start_distance < -1e-7 or end_distance > length + 1e-7:
             raise ValueError(
-                f"Dart opening ({width_value:g} mm wide) does not fit inside edge {info.letter} "
-                f"(length {length:.2f} mm)"
+                f"Dart opening ({format_length(width_value, None)} wide) does not fit inside edge "
+                f"{info.letter} (length {format_length(length, 2)})"
             )
         start_fraction = min(max(start_distance / length, 0.0), 1.0)
         centre_fraction = min(max(centre_distance / length, 0.0), 1.0)
@@ -372,12 +385,12 @@ class BuildResult:
         outward = left_normal(tangent) * self.outward_sign
         inward = -outward
         if depth is not None:
-            depth_value = float(depth)
+            depth_value = to_mm(float(depth))
             if not math.isfinite(depth_value) or depth_value <= 0.0:
-                raise ValueError("Dart depth must be a positive number of mm")
+                raise ValueError("Dart depth must be a positive length")
             apex_point = center + inward * depth_value
         else:
-            apex_point = as_point(apex)
+            apex_point = _input_point(apex)
             along = float(dot(apex_point - center, inward))
             if along <= 1e-9:
                 raise ValueError("Dart apex must lie on the inner side of the edge")
@@ -561,14 +574,14 @@ class BuildResult:
         )
 
     def translated(self, dx: float, dy: float) -> "BuildResult":
-        """Return a copy shifted by (dx, dy) mm."""
-        offset = np.array([float(dx), float(dy)], dtype=float)
+        """Return a copy shifted by (dx, dy) in the project unit."""
+        offset = np.array([to_mm(dx), to_mm(dy)], dtype=float)
         return self._transformed(lambda p: p + offset, np.eye(2))
 
     def rotated(self, angle_deg: float, origin=(0.0, 0.0)) -> "BuildResult":
         """Return a copy rotated by angle_deg around origin (clockwise on an SVG screen)."""
         angle = math.radians(float(angle_deg))
-        pivot = as_point(origin)
+        pivot = _input_point(origin)
         cosine, sine = math.cos(angle), math.sin(angle)
         matrix = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
 
@@ -581,7 +594,7 @@ class BuildResult:
         """Return a mirror image. axis='x' flips x (vertical line x=at); axis='y' flips y."""
         if axis not in ("x", "y"):
             raise ValueError("axis must be 'x' or 'y'")
-        position = float(at)
+        position = to_mm(float(at))
         if axis == "x":
             matrix = np.array([[-1.0, 0.0], [0.0, 1.0]], dtype=float)
 
@@ -615,7 +628,7 @@ class BuildResult:
             raise ValueError("mirror_join() does not support pieces with holes yet")
         if axis not in ("x", "y"):
             raise ValueError("axis must be 'x' or 'y'")
-        position = float(at)
+        position = to_mm(float(at))
         coordinate = 0 if axis == "x" else 1
         tolerance = 1e-5
         if (
@@ -623,8 +636,8 @@ class BuildResult:
             or abs(float(self.stitch[-1][coordinate]) - position) > tolerance
         ):
             raise ValueError(
-                f"mirror_join(axis={axis!r}, at={position:g}): both ends of the half piece "
-                f"must lie on the mirror line ({axis} = {position:g})"
+                f"mirror_join(axis={axis!r}, at={at!r}): both ends of the half piece "
+                f"must lie on the mirror line ({axis} = {at!r})"
             )
         other = self.mirrored(axis, position)
         matrix = (
@@ -793,9 +806,11 @@ class BuildResult:
         state = "closed" if self.closed else "open"
         lines = [f"Piece '{self.name}' ({self.label}) - {state}"]
         width, height = self.size
-        lines.append(f"  size stitch+cut: {width:.2f} x {height:.2f} mm")
+        lines.append(
+            f"  size stitch+cut: {format_length(width, 2)} x {format_length(height, 2)}"
+        )
         if self.closed:
-            lines.append(f"  stitch area: {self.area / 100.0:.2f} cm^2")
+            lines.append(f"  stitch area: {format_area(self.area, 2)}")
         if self.qty:
             lines.append(f"  quantity: {self.qty}")
         if self.material:
@@ -813,7 +828,8 @@ class BuildResult:
         for hole in self.holes:
             hole_width, hole_height = hole.size
             lines.append(
-                f"  hole '{hole.label}': {hole_width:.2f} x {hole_height:.2f} mm, {len(hole.edges)} edges"
+                f"  hole '{hole.label}': {format_length(hole_width, 2)} x {format_length(hole_height, 2)}, "
+                f"{len(hole.edges)} edges"
             )
             for edge in hole.edges:
                 lines.append(f"    {edge.describe()}")
@@ -846,12 +862,14 @@ def _check_corner(radius, allowance) -> _CornerSpec | None:
         if allowance is not None:
             raise ValueError("corner_allowance requires corner_radius")
         return None
-    number = float(radius)
+    number = to_mm(float(radius))
     if not math.isfinite(number) or number <= 0.0:
-        raise ValueError(f"corner_radius must be a positive number of mm, got {radius!r}")
+        raise ValueError(f"corner_radius must be a positive length, got {radius!r}")
     if allowance is None:
         return _CornerSpec(radius=number, allowance=None)
-    return _CornerSpec(radius=number, allowance=_check_allowance(allowance, "corner_allowance"))
+    return _CornerSpec(
+        radius=number, allowance=_check_allowance(to_mm(float(allowance)), "corner_allowance")
+    )
 
 
 def _normalize_qty(value) -> str | None:
@@ -964,7 +982,7 @@ class Piece:
         `label` names the hole; `join_style` and `miter_limit` override the
         contour's join settings for the hole cut line.
         """
-        allowance_value = None if allowance is None else _check_allowance(allowance)
+        allowance_value = None if allowance is None else _check_allowance(to_mm(allowance))
         if label is not None and not isinstance(label, str):
             raise ValueError("Hole label must be a string or None")
         if join_style is not None and join_style not in ("miter", "bevel", "round"):
@@ -990,9 +1008,11 @@ class Piece:
                 raise ValueError(
                     "add_hole() expects a closed Piece or a sequence of (x, y) points"
                 ) from None
-            points = [as_point(point) for point in raw_points]
+            unit_points = [as_point(point) for point in raw_points]
+            points = [point * unit_factor() for point in unit_points]
             if len(points) >= 2 and norm(points[0] - points[-1]) < 1e-7:
                 points = points[:-1]
+                unit_points = unit_points[:-1]
             if len(points) < 3:
                 raise ValueError("add_hole(): a hole polygon needs at least three distinct points")
             hole_index = len(self._holes) + 1
@@ -1004,11 +1024,11 @@ class Piece:
                 miter_limit=miter_limit_value if miter_limit_value is not None else self.miter_limit,
                 tolerance=self.tolerance,
             )
-            edge_allowance = allowance_value if allowance_value is not None else 0.0
-            contour_piece.start(points[0])
-            for point in points[1:]:
-                contour_piece.line_to(point, allowance=edge_allowance)
-            contour_piece.close(allowance=edge_allowance)
+            raw_allowance = float(allowance) if allowance is not None else 0.0
+            contour_piece.start(unit_points[0])
+            for point in unit_points[1:]:
+                contour_piece.line_to(point, allowance=raw_allowance)
+            contour_piece.close(allowance=raw_allowance)
         self._holes.append(
             {
                 "contour": contour_piece,
@@ -1023,7 +1043,7 @@ class Piece:
     def start(self, point, *, corner_radius=None, corner_allowance=None) -> "Piece":
         if self._start is not None:
             raise ValueError("start() has already been called")
-        self._start = as_point(point)
+        self._start = _input_point(point)
         self._start_corner = _check_corner(corner_radius, corner_allowance)
         return self
 
@@ -1052,9 +1072,9 @@ class Piece:
         fold: bool = False,
         label: str | None = None,
     ) -> "Piece":
-        sag_value = float(sag)
+        sag_value = to_mm(float(sag))
         if not math.isfinite(sag_value):
-            raise ValueError("sag must be a finite number of mm")
+            raise ValueError("sag must be a finite length")
         return self._add(
             "parabola", point, {"sag": sag_value}, allowance, corner_radius, corner_allowance, label, notches, fold
         )
@@ -1071,9 +1091,9 @@ class Piece:
         fold: bool = False,
         label: str | None = None,
     ) -> "Piece":
-        sag_value = float(sag)
+        sag_value = to_mm(float(sag))
         if not math.isfinite(sag_value):
-            raise ValueError("sag must be a finite number of mm")
+            raise ValueError("sag must be a finite length")
         return self._add(
             "catenary", point, {"sag": sag_value}, allowance, corner_radius, corner_allowance, label, notches, fold
         )
@@ -1119,17 +1139,30 @@ class Piece:
             raise ValueError("The piece is already closed")
         if not self._steps:
             raise ValueError("Add at least one connection before close()")
-        return self._add("line", self._start, {}, allowance, None, None, label, notches, fold)
+        return self._add(
+            "line", self._start.copy(), {}, allowance, None, None, label, notches, fold, target_is_mm=True
+        )
 
     def _add(
-        self, kind, point, params, allowance, corner_radius, corner_allowance, label, notches, fold
+        self,
+        kind,
+        point,
+        params,
+        allowance,
+        corner_radius,
+        corner_allowance,
+        label,
+        notches,
+        fold,
+        *,
+        target_is_mm: bool = False,
     ) -> "Piece":
         if self._start is None:
             raise ValueError("Call start() before adding connections")
         if self._closed:
             raise ValueError("The piece is already closed; no more connections can be added")
-        target = as_point(point)
-        allowance_value = _check_allowance(allowance)
+        target = np.asarray(point, dtype=float).copy() if target_is_mm else _input_point(point)
+        allowance_value = _check_allowance(to_mm(allowance))
         corner = _check_corner(corner_radius, corner_allowance)
         notch_list = _normalize_notches(notches)
         fold_flag = bool(fold)

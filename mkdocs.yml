@@ -13,5 +13,8 @@ nav:
   - Symmetry and transforms: symmetry-and-transforms.md
   - Metadata and results: metadata.md
   - SVG sheets: sheets.md
+  - Units: units.md
+  - Tiled printing and export: printing-and-export.md
+  - Fabric layout and overview: fabric-and-overview.md
   - Low-level curves: low-level-curves.md
   - Examples: examples.md

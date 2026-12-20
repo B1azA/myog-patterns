@@ -7,6 +7,7 @@ import warnings as _warnings
 from dataclasses import dataclass, field
 
 from .piece import BuildResult, NotchMark
+from .units import format_length, format_length_signed, to_mm
 
 
 class SeamMismatchWarning(UserWarning):
@@ -83,7 +84,7 @@ class SeamNotchSuggestion:
         for placement in self.a:
             text = (
                 f"A: edge {placement.result.edges[placement.edge].letter} of '{placement.result.name}' "
-                f"at {placement.offset:.2f} mm from the part start"
+                f"at {format_length(placement.offset, 2)} from the part start"
             )
             if placement.label:
                 text += f" ({placement.label})"
@@ -91,7 +92,7 @@ class SeamNotchSuggestion:
         for placement in self.b:
             text = (
                 f"B: edge {placement.result.edges[placement.edge].letter} of '{placement.result.name}' "
-                f"at {placement.offset:.2f} mm from the part start"
+                f"at {format_length(placement.offset, 2)} from the part start"
             )
             if placement.label:
                 text += f" ({placement.label})"
@@ -197,9 +198,9 @@ def match_seams(
     - The returned `SeamMatch` contains lengths, difference, message, and
       `suggest_notches()` / `add_notches()` helpers.
     """
-    tolerance_value = float(tolerance)
+    tolerance_value = to_mm(float(tolerance))
     if not math.isfinite(tolerance_value) or tolerance_value < 0.0:
-        raise ValueError("tolerance must be a non-negative number of mm")
+        raise ValueError("tolerance must be a non-negative length")
     if not isinstance(part_a, SeamPart) or not isinstance(part_b, SeamPart):
         raise TypeError("match_seams() expects two SeamPart objects")
     length_a = part_a.length
@@ -208,13 +209,17 @@ def match_seams(
     matched = abs(difference) <= tolerance_value + 1e-9
     if matched:
         message = (
-            f"Seam match: '{part_a.name}' {length_a:.2f} mm vs '{part_b.name}' {length_b:.2f} mm "
-            f"(difference {difference:+.2f} mm within tolerance {tolerance_value:g} mm)"
+            f"Seam match: '{part_a.name}' {format_length(length_a, 2)} vs "
+            f"'{part_b.name}' {format_length(length_b, 2)} "
+            f"(difference {format_length_signed(difference, 2)} within tolerance "
+            f"{format_length(tolerance_value, None)})"
         )
     else:
         message = (
-            f"Seam mismatch: '{part_a.name}' {length_a:.2f} mm vs '{part_b.name}' {length_b:.2f} mm "
-            f"(difference {difference:+.2f} mm exceeds tolerance {tolerance_value:g} mm)"
+            f"Seam mismatch: '{part_a.name}' {format_length(length_a, 2)} vs "
+            f"'{part_b.name}' {format_length(length_b, 2)} "
+            f"(difference {format_length_signed(difference, 2)} exceeds tolerance "
+            f"{format_length(tolerance_value, None)})"
         )
     match = SeamMatch(
         part_a=part_a,

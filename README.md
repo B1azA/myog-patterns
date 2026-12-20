@@ -52,6 +52,9 @@ sheet.save("pattern.svg")
 - **Seam matching**: `match_seams()` / `result.match_seam()` compare stitch
   lengths of edges or their parts, warn on mismatches and suggest or add
   matching notches on both seams (`suggest_notches`, `add_notches`).
+- **Units**: `set_units("cm")`, `set_units("inch")`, `using_units(...)`; the
+  project unit is used for inputs and shown in summaries, sheets, tables,
+  fabric layout and exports.
 - **Notches** at a fraction of an edge or at a distance in mm, defined in the
   connection or added with `result.add_notch(edge=..., at=..., label=...)`;
   drawn as ticks across stitch and cut lines with optional labels.
@@ -66,7 +69,25 @@ sheet.save("pattern.svg")
   edges (`fold=True`) rendered on the sheet (dash-dot fold line + "cut on fold").
 - **SVG sheet**: grid layout, cut line, dashed stitch line, metadata block,
   notches, edge labels, length table, grainline arrow, optional point labels
-  and a 50 x 50 mm calibration square.
+  and a calibration square.
+- **Units**: project-wide `set_units("mm" | "cm" | "inch")` / `using_units(...)`;
+  inputs are interpreted in the project unit and all drawings, reports and
+  exports display that unit.
+- **Tiled printing and PDF**: `Sheet.save_tiled(directory, page="A4", ...)`
+  splits the sheet into pages of a chosen format (A0-A6, Letter, Legal,
+  Tabloid, ...) at 1:1 with registration marks, a "Print at 100 %" instruction
+  and a 50 mm check bar; writes SVG pages and a multipage PDF.
+  `Sheet.save_pdf(path)` writes the whole sheet as a single PDF.
+- **DXF export**: `Sheet.save_dxf(path)` / `export_dxf(...)` writes an ASCII
+  DXF R12 with layers CUT, STITCH, NOTCH, FOLD, DART and LABEL, in project
+  units with CAD y-up coordinates.
+- **Fabric layout**: `layout_fabric(pieces, fabric_width, spacing=..., allow_rotation=True)`
+  places pieces in a strip of the given width (simple shelf packing, optional
+  90 degree rotation) and estimates fabric length, area and utilization;
+  `FabricLayout.save_svg(path)` renders the strip.
+- **Overview + CSV/JSON**: `sheet.overview(fabric_width=...)` lists pieces with
+  dimensions, areas, perimeters, edge lengths, holes, darts, totals and fabric
+  consumption; `save_csv(path)` and `save_json(path)` export it.
 - **Validation** with clear `ValueError` messages and `result.warnings` for
   soft issues (cut line self-intersection, dropped notches, ...).
 
@@ -108,6 +129,9 @@ and can be served with `uv run mkdocs serve`:
 - [Symmetry and transforms](docs/symmetry-and-transforms.md) - `mirror_join`, `translated`, `rotated`, `mirrored`, `renamed`.
 - [Metadata and results](docs/metadata.md) - piece metadata, fold edges, `BuildResult`, `EdgeInfo`, `JointInfo`.
 - [SVG sheets](docs/sheets.md) - all `Sheet` options and what is rendered.
+- [Units](docs/units.md) - project units mm / cm / inch, formatting and conversions.
+- [Tiled printing and export](docs/printing-and-export.md) - tiled A4-A0/Letter pages, PDF and DXF export.
+- [Fabric layout and overview](docs/fabric-and-overview.md) - fabric strip packing, consumption estimate, overview CSV/JSON.
 - [Low-level curves](docs/low-level-curves.md) - direct use of `Line`, `Parabola`, `Catenary`, `CircularArc`, `TangentArc`, `Biarc`.
 - [Examples](docs/examples.md) - overview of the scripts in `examples/`.
 
@@ -131,6 +155,11 @@ and can be served with `uv run mkdocs serve`:
 | `10_window_hole.py` | Vinyl window (Piece contour) and handle hole (point polygon) offset inward |
 | `11_darts.py` | Darts by fraction, distance and explicit apex |
 | `12_seam_matching.py` | Seam matching, mismatch report and suggested matching notches |
+| `13_units_cm.py` | Project units `cm`: inputs, summary, SVG labels, table and calibration square |
+| `14_print_tiled.py` | Tiled A4 pages with registration marks and PDF (`save_tiled`, `save_pdf`) |
+| `15_dxf_export.py` | DXF export with layers (`save_dxf`) |
+| `16_fabric_layout.py` | Fabric strip layout on a 150 cm roll with consumption estimate |
+| `17_overview_csv_json.py` | Overview table, fabric consumption, CSV and JSON export |
 
 ## Conventions
 
@@ -152,7 +181,12 @@ src/myog_patterns/
   offset.py     # per-edge offsets and corner joins (cut line)
   piece.py      # Piece builder, corner rounding, notches, holes, darts, metadata, transforms, BuildResult
   seams.py      # seam length matching and notch suggestions
+  units.py      # project units (mm / cm / inch) and formatting helpers
   svg.py        # Sheet layout and SVG rendering
+  tiling.py     # tiled printing pages, registration marks, multipage PDF (reportlab + svglib)
+  dxf.py        # ASCII DXF R12 export
+  fabric.py     # fabric strip layout and utilization
+  overview.py   # overview table and CSV/JSON export
 examples/       # short focused example scripts
 tests/          # pytest test suite
 docs/           # MkDocs documentation

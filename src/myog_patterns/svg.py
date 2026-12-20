@@ -11,6 +11,7 @@ import svgwrite
 
 from .geometry import left_normal
 from .piece import BuildResult, Piece
+from .units import format_length, from_mm, get_units, to_mm, unit_label
 
 TABLE_FONT_SIZE = 2.5
 TABLE_ROW_HEIGHT = 3.4
@@ -33,8 +34,8 @@ def _table_rows(result: BuildResult) -> list[tuple[str, str, str, str, str]]:
         return (
             letter,
             (edge.label or edge.kind)[:12],
-            f"{edge.length:.2f} mm",
-            f"{edge.allowance:g} mm",
+            format_length(edge.length, 2),
+            format_length(edge.allowance, None),
             edge.kind,
         )
 
@@ -92,14 +93,14 @@ class Sheet:
     def __init__(
         self,
         *,
-        margin: float = 15.0,
-        gap: float = 20.0,
+        margin: float | None = None,
+        gap: float | None = None,
         columns: int | None = None,
         title: str | None = None,
         show_points: bool = False,
         show_notches: bool = True,
         notch_color: str = "#1565c0",
-        notch_overhang: float = 2.0,
+        notch_overhang: float | None = None,
         show_edge_labels: bool = False,
         edge_label_color: str = "#0d47a1",
         show_length_table: bool = False,
@@ -110,22 +111,26 @@ class Sheet:
         cut_color: str = "#000000",
         fold_color: str = "#1565c0",
     ):
-        if not math.isfinite(margin) or margin < 0.0:
-            raise ValueError("margin must be a non-negative number of mm")
-        if not math.isfinite(gap) or gap < 0.0:
-            raise ValueError("gap must be a non-negative number of mm")
+        # Defaults are physical millimetres; explicit values use the project unit.
+        margin_mm = 15.0 if margin is None else to_mm(margin)
+        gap_mm = 20.0 if gap is None else to_mm(gap)
+        overhang_mm = 2.0 if notch_overhang is None else to_mm(notch_overhang)
+        if not math.isfinite(margin_mm) or margin_mm < 0.0:
+            raise ValueError("margin must be a non-negative length")
+        if not math.isfinite(gap_mm) or gap_mm < 0.0:
+            raise ValueError("gap must be a non-negative length")
         if columns is not None and (not isinstance(columns, int) or columns < 1):
             raise ValueError("columns must be a positive integer or None")
-        if not math.isfinite(notch_overhang) or notch_overhang < 0.0:
-            raise ValueError("notch_overhang must be a non-negative number of mm")
-        self.margin = float(margin)
-        self.gap = float(gap)
+        if not math.isfinite(overhang_mm) or overhang_mm < 0.0:
+            raise ValueError("notch_overhang must be a non-negative length")
+        self.margin = margin_mm
+        self.gap = gap_mm
         self.columns = columns
         self.title = title
         self.show_points = show_points
         self.show_notches = show_notches
         self.notch_color = notch_color
-        self.notch_overhang = float(notch_overhang)
+        self.notch_overhang = overhang_mm
         self.show_edge_labels = show_edge_labels
         self.edge_label_color = edge_label_color
         self.show_length_table = show_length_table
@@ -205,12 +210,16 @@ class Sheet:
             shift = np.array([left - low[0], row_y[row] - low[1]], dtype=float)
             placed.append(_Placed(result=result, shift=shift, low=low, high=high))
 
-        footer = 50.0 if self.calibration_square else 0.0
+        footer = self._calibration_size() if self.calibration_square else 0.0
         if footer > 0.0:
             sheet_height = self.margin + content_height + self.gap + footer + self.margin
         else:
             sheet_height = self.margin * 2.0 + content_height
         return placed, sheet_width, sheet_height, content_width, content_height
+
+    @staticmethod
+    def _calibration_size() -> float:
+        return 50.8 if get_units() == "in" else 50.0
 
     def save(self, path: str | Path) -> Path:
         placed, sheet_width, sheet_height, _content_width, content_height = self._layout()
@@ -230,6 +239,54 @@ class Sheet:
 
         dwg.save(pretty=True)
         return target
+
+    def save_pdf(self, path: str | Path) -> Path:
+        """Render the whole sheet as a single-page PDF (needs reportlab + svglib)."""
+        from .tiling import save_full_pdf
+
+        return save_full_pdf(self, path)
+
+    def save_tiled(self, directory: str | Path, **kwargs):
+        """Split the sheet into printable pages (SVG pages and a multipage PDF)."""
+        from .tiling import save_tiled
+
+        return save_tiled(self, directory, **kwargs)
+
+    def save_dxf(self, path: str | Path, *, include_text: bool = True, units: str | None = None) -> Path:
+        """Export the sheet layout to an ASCII DXF (R12) file."""
+        from .dxf import export_dxf
+
+        return export_dxf(self, path, include_text=include_text, units=units)
+
+    @property
+    def results(self) -> list[BuildResult]:
+        """Built results of the pieces added to the sheet."""
+        return list(self._results)
+
+    def fabric_layout(self, fabric_width: float, *, spacing: float = 0.0, allow_rotation: bool = True):
+        """Lay the sheet pieces out in a fabric strip of the given width (project units)."""
+        from .fabric import layout_fabric
+
+        return layout_fabric(self._results, fabric_width, spacing=spacing, allow_rotation=allow_rotation)
+
+    def overview(self, *, fabric_width: float | None = None, fabric_spacing: float = 0.0, allow_rotation: bool = True):
+        """Build an overview table of all pieces with optional fabric consumption."""
+        from .overview import build_overview
+
+        return build_overview(
+            self,
+            fabric_width=fabric_width,
+            fabric_spacing=fabric_spacing,
+            allow_rotation=allow_rotation,
+        )
+
+    def save_csv(self, path: str | Path, *, fabric_width: float | None = None, **kwargs) -> Path:
+        """Write the overview table as CSV (see `Sheet.overview`)."""
+        return self.overview(fabric_width=fabric_width, **kwargs).save_csv(path)
+
+    def save_json(self, path: str | Path, *, fabric_width: float | None = None, **kwargs) -> Path:
+        """Write the overview table as JSON (see `Sheet.overview`)."""
+        return self.overview(fabric_width=fabric_width, **kwargs).save_json(path)
 
     def _draw_piece(self, dwg: svgwrite.Drawing, item: _Placed) -> None:
         result = item.result
@@ -561,7 +618,14 @@ class Sheet:
         center_y = 0.5 * float(low[1] + high[1])
         lines: list[tuple[str, float, str, str]] = [(result.label, 4.0, "normal", "#222222")]
         size = result.size
-        lines.append((f"{float(size[0]):.1f} x {float(size[1]):.1f} mm", 2.8, "normal", "#666666"))
+        lines.append(
+            (
+                f"{from_mm(float(size[0])):.1f} x {from_mm(float(size[1])):.1f} {unit_label()}",
+                2.8,
+                "normal",
+                "#666666",
+            )
+        )
         if result.qty:
             lines.append((result.qty, 3.0, "normal", "#222222"))
         if result.material:
@@ -612,29 +676,42 @@ class Sheet:
                 )
 
     def _draw_footer(self, dwg: svgwrite.Drawing, top: float) -> None:
+        self._footer_into(dwg, dwg, top)
+
+    def _footer_into(
+        self,
+        dwg: svgwrite.Drawing,
+        parent,
+        top: float,
+        square_size: float | None = None,
+        calibration_text: str | None = None,
+    ) -> None:
         square_x = self.margin
         square_y = top
-        dwg.add(
+        size = self._calibration_size() if square_size is None else square_size
+        if calibration_text is None:
+            calibration_text = {"mm": "50 x 50 mm", "cm": "5 x 5 cm", "in": "2 x 2 in"}[get_units()]
+        parent.add(
             dwg.rect(
                 insert=(square_x, square_y),
-                size=(50, 50),
+                size=(size, size),
                 fill="none",
                 stroke="#1565c0",
                 stroke_width=0.3,
                 class_="calibration",
             )
         )
-        dwg.add(
+        parent.add(
             dwg.text(
-                "50 x 50 mm",
-                insert=(square_x + 25, square_y + 27),
+                calibration_text,
+                insert=(square_x + 0.5 * size, square_y + 0.5 * size + 2.0),
                 text_anchor="middle",
                 font_size="4",
                 font_family="sans-serif",
                 fill="#1565c0",
             )
         )
-        text_x = square_x + 50 + 8
+        text_x = square_x + size + 8
         legend = [
             ("Cut line (solid black) - cut along this line", 3.4, "normal", "#222222"),
             ("Stitch line (dashed red) - sewing line", 3.4, "normal", "#222222"),
@@ -643,7 +720,7 @@ class Sheet:
             legend.append((self.title, 4.5, "bold", "#111111"))
         y = square_y + 9
         for text, font_size, weight, color in legend:
-            dwg.add(
+            parent.add(
                 dwg.text(
                     text,
                     insert=(text_x, y),

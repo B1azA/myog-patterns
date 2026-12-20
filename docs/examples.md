@@ -19,6 +19,11 @@ repository root with `uv run python examples/<script>.py`.
 | `10_window_hole.py` | `Piece.add_hole` with a closed `Piece` contour (vinyl window with radii and notches) and with a point polygon (handle), cut line offset inward. |
 | `11_darts.py` | `BuildResult.add_dart` by fraction, by distance with an explicit apex, and the dart rendering. |
 | `12_seam_matching.py` | `match_seam`, `suggest_notches`, `add_notches`, mismatch reporting and matching parts of edges. |
+| `13_units_cm.py` | Project units `cm` via `using_units("cm")`: inputs, summary, SVG labels, length table and calibration square in centimetres. |
+| `14_print_tiled.py` | `sheet.save_tiled(...)` into A4 pages with registration marks, "Print at 100 %" and a PDF; plus `sheet.save_pdf(...)`. |
+| `15_dxf_export.py` | `sheet.save_dxf(...)` with cut, stitch, notch, fold, dart and label layers. |
+| `16_fabric_layout.py` | `layout_fabric(...)` on a 150 cm roll with spacing and rotation, `summary()` and `save_svg()`. |
+| `17_overview_csv_json.py` | `sheet.overview(fabric_width=...)`, the overview table and CSV/JSON exports with fabric consumption. |
 
 ## Running all examples
 
