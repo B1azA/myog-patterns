@@ -255,7 +255,12 @@ class Sheet:
         for result, spec in zip(self._results, self._placements):
             assert spec is not None
             oriented, low, high = self._oriented_result(result, spec.rotation, spec.mirror)
-            shift = np.array([spec.x - float(low[0]), spec.y - float(low[1])], dtype=float)
+            # Explicit x/y are measured from the top-left of the content area
+            # inside the sheet margins.
+            shift = np.array(
+                [self.margin + spec.x - float(low[0]), self.margin + spec.y - float(low[1])],
+                dtype=float,
+            )
             placed.append(_Placed(result=oriented, shift=shift, low=low, high=high))
             width = float(high[0] - low[0])
             height = float(high[1] - low[1])

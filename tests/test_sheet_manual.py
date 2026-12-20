@@ -32,8 +32,8 @@ def test_manual_placement_translation_and_rotation() -> None:
     placed, sheet_width, sheet_height, content_w, content_h = sheet._layout()
     item = placed[0]
     assert np.allclose(item.high - item.low, [50.0, 100.0])
-    assert np.allclose(item.low + item.shift, [20.0, 30.0])
-    assert np.allclose(item.high + item.shift, [70.0, 130.0])
+    assert np.allclose(item.low + item.shift, [35.0, 45.0])
+    assert np.allclose(item.high + item.shift, [85.0, 145.0])
     assert content_w == pytest.approx(70.0)
     assert content_h == pytest.approx(130.0)
     assert sheet_width == pytest.approx(30.0 + 70.0)
@@ -57,7 +57,7 @@ def test_manual_positions_use_project_units_at_add_time() -> None:
         sheet.add(_rect(width=10.0, height=5.0), position=(2, 3), rotation=0)
         placed, *_ = sheet._layout()
     item = placed[0]
-    assert np.allclose(item.low + item.shift, [20.0, 30.0])
+    assert np.allclose(item.low + item.shift, [35.0, 45.0])
     assert np.allclose(item.high - item.low, [100.0, 50.0])
 
 
