@@ -15,6 +15,10 @@ repository root with `uv run python examples/<script>.py`.
 | `06_smooth_transitions.py` | Single `tangent_arc_to` vs. `biarc_to` between straight sections. |
 | `07_mirror_half_piece.py` | Half pattern completed with `mirror_join`, then `rotated`, `mirrored`, `translated` and `renamed` copies on one sheet. |
 | `08_metadata_on_fold.py` | Piece metadata (`qty`, `on_fold`, `material`, `note`, `grainline`), a fold edge (`fold=True`), edge labels and the length table. |
+| `09_curve_corner_rounding.py` | `corner_radius` between a line and a parabola, a parabola and a line, and between a parabola and a catenary. |
+| `10_window_hole.py` | `Piece.add_hole` with a closed `Piece` contour (vinyl window with radii and notches) and with a point polygon (handle), cut line offset inward. |
+| `11_darts.py` | `BuildResult.add_dart` by fraction, by distance with an explicit apex, and the dart rendering. |
+| `12_seam_matching.py` | `match_seam`, `suggest_notches`, `add_notches`, mismatch reporting and matching parts of edges. |
 
 ## Running all examples
 

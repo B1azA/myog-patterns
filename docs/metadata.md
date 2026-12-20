@@ -79,16 +79,24 @@ Piece 'pouch_half' (Pouch half (fold)) - closed
 | `outward_sign` | `+1` or `-1`: outward normal is `outward_sign * left_normal(travel_direction)`. Automatic for closed loops, from `offset_side` for open pieces. |
 | `notches` | List of `NotchMark` marks on the stitch line. |
 | `qty`, `on_fold`, `material`, `note`, `grainline` | Metadata copied from the piece. |
+| `holes` | List of nested `BuildResult` objects for holes/windows (see [Holes and darts](holes-and-darts.md)). |
+| `darts` | List of `Dart` objects marked on the piece. |
 | `bounds` | `(min_xy, max_xy)` of stitch and cut points together. |
 | `size` | `max_xy - min_xy` (width, height including seam allowance). |
-| `area` | Enclosed area of the stitch line in mm² (closed pieces only, otherwise 0). |
+| `area` | Enclosed area of the stitch line in mm² (closed pieces only, otherwise 0; holes are not subtracted). |
 
 Methods:
 
 - `summary()` - multi-line human-readable report (size, area, metadata, edges,
-  notches, sharp joints, warnings).
+  notches, holes, darts, sharp joints, warnings).
 - `add_notch(edge, at=..., distance=..., label=...)` - add a notch and return
   its `NotchMark` (see [Notches](notches.md)).
+- `add_dart(edge, at=..., distance=..., width=..., depth=..., apex=..., label=...)`
+  - add a dart and return its `Dart` (see [Holes and darts](holes-and-darts.md)).
+- `edge_length(edge, start=0.0, end=1.0)` - stitch length of an edge or its part.
+- `seam_part(edge, start=0.0, end=1.0, label=None)` and
+  `match_seam(edge, other, other_edge, ...)` - seam matching helpers (see
+  [Seam matching](seam-matching.md)).
 - `renamed(name, label=None)` - copy with a new name/label.
 - `translated(dx, dy)`, `rotated(angle_deg, origin=(0, 0))`,
   `mirrored(axis="x", at=0.0)`, `mirror_join(axis="x", at=0.0)` - see
@@ -129,3 +137,9 @@ Each element of `result.joints`:
 ## `NotchMark`
 
 See [Notches](notches.md#how-notches-are-evaluated-and-drawn) for all fields.
+
+## `Dart`
+
+See [Holes, windows and darts](holes-and-darts.md#darts-buildresultadd_dart) for
+all fields (`edge`, `edge_letter`, `at`, `distance`, `width`, `depth`,
+`point_a`, `point_b`, `center`, `apex`, `label`, `leg_lengths`).

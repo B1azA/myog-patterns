@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola
+from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, SampledCurve
 from .geometry import (
     cross,
     dot,
@@ -58,7 +58,7 @@ def offset_curve(curve: Curve, allowance: float, side_sign: float, tol: float) -
             )
         pts = sample_arc(curve.center, new_radius, curve.start_angle, curve.sweep, tol)
         return OffsetCurve(pts, curve.start_tangent(), curve.end_tangent(), new_radius * abs(curve.sweep))
-    if isinstance(curve, (Parabola, Catenary)):
+    if isinstance(curve, (Parabola, Catenary, SampledCurve)):
         if a <= 1e-12:
             return OffsetCurve(curve.points.copy(), curve.start_tangent(), curve.end_tangent(), curve.length)
         tangent = curve.unit_tangents()
@@ -79,6 +79,7 @@ def build_cut_polyline(
     join_style: str = "miter",
     miter_limit: float = 4.0,
     tolerance: float = 0.02,
+    inward: bool = False,
 ) -> tuple[np.ndarray, list[str]]:
     """Offset every edge by its own allowance and join the results at vertices.
 
@@ -91,7 +92,8 @@ def build_cut_polyline(
     """
     warnings: list[str] = []
     if closed:
-        side_sign = 1.0 if signed_area(stitch) > 0.0 else -1.0
+        base_sign = 1.0 if signed_area(stitch) > 0.0 else -1.0
+        side_sign = -base_sign if inward else base_sign
     else:
         side_sign = 1.0 if side == "left" else -1.0
 

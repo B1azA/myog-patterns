@@ -9,7 +9,9 @@ the same interface:
 - `kind` - string identifier,
 - `info` - dict with type-specific geometry,
 - `start_point`, `end_point` - properties returning the first/last sampled point,
-- `start_tangent()`, `end_tangent()` - unit travel-direction tangents.
+- `start_tangent()`, `end_tangent()` - unit travel-direction tangents,
+- `locate_by_length(s)` - `(point, unit_tangent)` at arc length `s` from the
+  start (analytic for lines and circular arcs, interpolated for sampled curves).
 
 ## `Line`
 
@@ -113,6 +115,23 @@ Special cases:
 - Target behind the start point on the tangent line: raises `ValueError`.
 - Endpoints coincide, invalid `split`: raises `ValueError`.
 
+## `SampledCurve` and `trim_curve`
+
+Curves trimmed by rounded corners keep their original shape. Trimmed parabolas
+and catenaries become `SampledCurve` objects (`kind` and `info["sag"]` are
+preserved, `info["trimmed"] = True`) with stored per-point tangents and the
+same `unit_tangents()` / `locate_by_length()` interface. `trim_curve(curve,
+start_trim, end_trim, tol=0.02)` in `myog_patterns.curves` trims any curve and
+returns `None` when it is completely consumed.
+
+```python
+from myog_patterns.curves import trim_curve
+
+par = Parabola((0, 0), (100, 0), sag=10)
+trimmed = trim_curve(par, 5, 5)     # SampledCurve, kind="parabola"
+trimmed.start_point                 # point 5 mm along the parabola
+```
+
 ## `as_point` and `edge_letter`
 
 ```python
@@ -128,4 +147,10 @@ edge_letter(26)        # "AA"
 `myog_patterns.geometry` contains the vector helpers used by the curve and
 offset code (`dot`, `cross`, `norm`, `unit`, `left_normal`, `rotate`,
 `wrap_angle`, `signed_angle`, `signed_area`, `polyline_length`,
-`line_intersection`, `sample_arc`, `has_self_intersection`).
+`line_intersection`, `sample_arc`, `has_self_intersection`, `point_in_polygon`,
+`polylines_intersect`).
+
+`myog_patterns.fillets.fit_curve_fillet(curve_in, curve_out, radius, tol=0.02)`
+is the numerical fillet solver used for line-curve and curve-curve corners; it
+returns `(arc, trim_in, trim_out)` or raises `ValueError` when the radius does
+not fit.

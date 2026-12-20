@@ -18,26 +18,31 @@ TABLE_TOP_GAP = 3.0
 TABLE_CHAR_WIDTH = TABLE_FONT_SIZE * 0.62
 TABLE_COLUMNS = (
     (0.0, "start"),   # Edge
-    (7.5, "start"),   # Name
-    (35.0, "end"),    # Length
-    (47.0, "end"),    # Seam
-    (50.0, "start"),  # Type
+    (9.0, "start"),   # Name
+    (36.5, "end"),    # Length
+    (48.5, "end"),    # Seam
+    (51.5, "start"),  # Type
 )
-TABLE_TYPE_X = 50.0
+TABLE_TYPE_X = 51.5
 
 
 def _table_rows(result: BuildResult) -> list[tuple[str, str, str, str, str]]:
     rows: list[tuple[str, str, str, str, str]] = [("Edge", "Name", "Length", "Seam", "Type")]
-    for edge in result.edges:
-        rows.append(
-            (
-                edge.letter,
-                (edge.label or edge.kind)[:12],
-                f"{edge.length:.2f} mm",
-                f"{edge.allowance:g} mm",
-                edge.kind,
-            )
+
+    def edge_row(edge, letter: str) -> tuple[str, str, str, str, str]:
+        return (
+            letter,
+            (edge.label or edge.kind)[:12],
+            f"{edge.length:.2f} mm",
+            f"{edge.allowance:g} mm",
+            edge.kind,
         )
+
+    for edge in result.edges:
+        rows.append(edge_row(edge, edge.letter))
+    for hole_index, hole in enumerate(result.holes, start=1):
+        for edge in hole.edges:
+            rows.append(edge_row(edge, f"H{hole_index}.{edge.letter}"))
     return rows
 
 
@@ -46,7 +51,10 @@ def _table_extra_height(result: BuildResult) -> float:
 
 
 def _table_width(result: BuildResult) -> float:
-    longest_type = max((len(edge.kind) for edge in result.edges), default=4)
+    kinds = [edge.kind for edge in result.edges]
+    for hole in result.holes:
+        kinds.extend(edge.kind for edge in hole.edges)
+    longest_type = max((len(kind) for kind in kinds), default=4)
     return TABLE_TYPE_X + max(longest_type, 4) * TABLE_CHAR_WIDTH + 1.0
 
 
@@ -95,6 +103,8 @@ class Sheet:
         show_edge_labels: bool = False,
         edge_label_color: str = "#0d47a1",
         show_length_table: bool = False,
+        show_darts: bool = True,
+        dart_color: str = "#6a1b9a",
         calibration_square: bool = True,
         stitch_color: str = "#d32f2f",
         cut_color: str = "#000000",
@@ -119,6 +129,8 @@ class Sheet:
         self.show_edge_labels = show_edge_labels
         self.edge_label_color = edge_label_color
         self.show_length_table = show_length_table
+        self.show_darts = show_darts
+        self.dart_color = dart_color
         self.calibration_square = calibration_square
         self.stitch_color = stitch_color
         self.cut_color = cut_color
@@ -247,8 +259,11 @@ class Sheet:
                 class_="stitch",
             )
         )
+        self._draw_holes(dwg, group, item)
         self._draw_fold_edges(dwg, group, item)
         self._draw_notches(dwg, group, item)
+        if self.show_darts:
+            self._draw_darts(dwg, group, item)
         if self.show_edge_labels:
             self._draw_edge_labels(dwg, group, item)
         if result.grainline:
@@ -259,6 +274,86 @@ class Sheet:
         if self.show_length_table:
             self._draw_length_table(dwg, group, item)
         dwg.add(group)
+
+    def _draw_holes(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        shift = item.shift
+        for hole in result.holes:
+            cut = [(float(x), float(y)) for x, y in hole.cut + shift]
+            stitch = [(float(x), float(y)) for x, y in hole.stitch + shift]
+            group.add(
+                dwg.polygon(
+                    cut,
+                    fill="none",
+                    stroke=self.cut_color,
+                    stroke_width=0.5,
+                    stroke_linejoin="round",
+                    class_="cut hole-cut",
+                )
+            )
+            group.add(
+                dwg.polygon(
+                    stitch,
+                    fill="none",
+                    stroke=self.stitch_color,
+                    stroke_width=0.4,
+                    stroke_dasharray="4,3",
+                    stroke_linejoin="round",
+                    class_="stitch hole-stitch",
+                )
+            )
+
+    def _draw_darts(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        shift = item.shift
+        for dart in result.darts:
+            point_a = dart.point_a + shift
+            point_b = dart.point_b + shift
+            center = dart.center + shift
+            apex = dart.apex + shift
+            group.add(
+                dwg.line(
+                    start=(round(float(point_a[0]), 3), round(float(point_a[1]), 3)),
+                    end=(round(float(apex[0]), 3), round(float(apex[1]), 3)),
+                    stroke=self.dart_color,
+                    stroke_width=0.35,
+                    class_="dart",
+                )
+            )
+            group.add(
+                dwg.line(
+                    start=(round(float(point_b[0]), 3), round(float(point_b[1]), 3)),
+                    end=(round(float(apex[0]), 3), round(float(apex[1]), 3)),
+                    stroke=self.dart_color,
+                    stroke_width=0.35,
+                    class_="dart",
+                )
+            )
+            group.add(
+                dwg.line(
+                    start=(round(float(center[0]), 3), round(float(center[1]), 3)),
+                    end=(round(float(apex[0]), 3), round(float(apex[1]), 3)),
+                    stroke=self.dart_color,
+                    stroke_width=0.25,
+                    stroke_dasharray="2,2",
+                    class_="dart-center",
+                )
+            )
+            if dart.label:
+                direction = apex - center
+                length = float(np.linalg.norm(direction))
+                label_point = center + direction * (0.35 if length > 0 else 0.0)
+                group.add(
+                    dwg.text(
+                        dart.label,
+                        insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
+                        text_anchor="middle",
+                        font_size="2.6",
+                        font_family="sans-serif",
+                        fill=self.dart_color,
+                        class_="dart-label",
+                    )
+                )
 
     def _draw_fold_edges(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
         result = item.result
@@ -303,53 +398,61 @@ class Sheet:
             return
         result = item.result
         shift = item.shift
-        for notch in result.notches:
-            point = notch.point + shift
-            normal = notch.normal
-            start = point - normal * self.notch_overhang
-            end = point + normal * (notch.allowance + self.notch_overhang)
-            group.add(
-                dwg.line(
-                    start=(round(float(start[0]), 3), round(float(start[1]), 3)),
-                    end=(round(float(end[0]), 3), round(float(end[1]), 3)),
-                    stroke=self.notch_color,
-                    stroke_width=0.35,
-                    class_="notch",
-                )
-            )
-            if notch.label:
-                label_point = end + normal * 1.6
+        notch_groups = [(result.notches, "notch", "notch-label")]
+        for hole in result.holes:
+            notch_groups.append((hole.notches, "notch hole-notch", "notch-label"))
+        for notches, line_class, label_class in notch_groups:
+            for notch in notches:
+                point = notch.point + shift
+                normal = notch.normal
+                start = point - normal * self.notch_overhang
+                end = point + normal * (notch.allowance + self.notch_overhang)
                 group.add(
-                    dwg.text(
-                        notch.label,
-                        insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
-                        text_anchor="middle",
-                        font_size="2.6",
-                        font_family="sans-serif",
-                        fill=self.notch_color,
-                        class_="notch-label",
+                    dwg.line(
+                        start=(round(float(start[0]), 3), round(float(start[1]), 3)),
+                        end=(round(float(end[0]), 3), round(float(end[1]), 3)),
+                        stroke=self.notch_color,
+                        stroke_width=0.35,
+                        class_=line_class,
                     )
                 )
+                if notch.label:
+                    label_point = end + normal * 1.6
+                    group.add(
+                        dwg.text(
+                            notch.label,
+                            insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
+                            text_anchor="middle",
+                            font_size="2.6",
+                            font_family="sans-serif",
+                            fill=self.notch_color,
+                            class_=label_class,
+                        )
+                    )
 
     def _draw_edge_labels(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
         result = item.result
         shift = item.shift
-        for edge in result.edges:
-            middle, tangent = _polyline_point(edge.points, 0.5)
-            outward = left_normal(tangent) * result.outward_sign
-            label_point = middle - outward * 3.4 + shift
-            group.add(
-                dwg.text(
-                    edge.letter,
-                    insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
-                    text_anchor="middle",
-                    font_size="3.2",
-                    font_family="sans-serif",
-                    font_weight="bold",
-                    fill=self.edge_label_color,
-                    class_="edge-label",
+        groups = [(result.edges, result.outward_sign)]
+        for hole in result.holes:
+            groups.append((hole.edges, hole.outward_sign))
+        for edges, outward_sign in groups:
+            for edge in edges:
+                middle, tangent = _polyline_point(edge.points, 0.5)
+                outward = left_normal(tangent) * outward_sign
+                label_point = middle - outward * 3.4 + shift
+                group.add(
+                    dwg.text(
+                        edge.letter,
+                        insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
+                        text_anchor="middle",
+                        font_size="3.2",
+                        font_family="sans-serif",
+                        font_weight="bold",
+                        fill=self.edge_label_color,
+                        class_="edge-label",
+                    )
                 )
-            )
 
     def _draw_points(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
         result = item.result

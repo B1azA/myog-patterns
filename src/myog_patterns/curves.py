@@ -43,6 +43,27 @@ class Curve:
     def end_tangent(self) -> np.ndarray:
         raise NotImplementedError
 
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        """Return (point, unit tangent) at arc length `s` from the start (polyline fallback)."""
+        pts = np.asarray(self.points, dtype=float)
+        segments = np.diff(pts, axis=0)
+        seg_len = np.linalg.norm(segments, axis=1)
+        total = float(seg_len.sum())
+        if total < 1e-12:
+            tangent = np.array([1.0, 0.0])
+            return pts[0].copy(), tangent
+        target = min(max(float(s), 0.0), total)
+        cumulative = np.concatenate([[0.0], np.cumsum(seg_len)])
+        index = int(np.searchsorted(cumulative, target, side="right") - 1)
+        index = min(max(index, 0), len(segments) - 1)
+        if seg_len[index] < 1e-15:
+            index = int(np.argmax(seg_len > 1e-15))
+        local = (target - cumulative[index]) / seg_len[index] if seg_len[index] > 0 else 0.0
+        local = min(max(local, 0.0), 1.0)
+        point = pts[index] + local * segments[index]
+        tangent = segments[index] / seg_len[index]
+        return point, tangent
+
 
 class Line(Curve):
     def __init__(self, p0, p1):
@@ -62,6 +83,10 @@ class Line(Curve):
 
     def end_tangent(self) -> np.ndarray:
         return self._dir.copy()
+
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        target = min(max(float(s), 0.0), self.length)
+        return self.p0 + self._dir * target, self._dir.copy()
 
 
 class Parabola(Curve):
@@ -85,15 +110,21 @@ class Parabola(Curve):
             raise ValueError("Parabola endpoints coincide")
         u = v / chord
         n_left = left_normal(u)
+        self._v = v
+        self._n_left = n_left
         if abs(self.sag) < 1e-12:
             steps = 1
         else:
             steps = int(math.ceil(math.sqrt(abs(self.sag) / tol)))
             steps = min(max(steps, 8), 4096)
         t = np.linspace(0.0, 1.0, steps + 1)
+        self._t_samples = t
         bump = 4.0 * self.sag * t * (1.0 - t)
         self.points = self.p0[None, :] + t[:, None] * v[None, :] + bump[:, None] * n_left[None, :]
         self.length = polyline_length(self.points)
+        self._arc_lengths = np.concatenate(
+            [[0.0], np.cumsum(np.linalg.norm(np.diff(self.points, axis=0), axis=1))]
+        )
         derivative = v[None, :] + (4.0 * self.sag * (1.0 - 2.0 * t))[:, None] * n_left[None, :]
         self._unit_tangents = derivative / np.linalg.norm(derivative, axis=1)[:, None]
         self._t0 = self._unit_tangents[0].copy()
@@ -110,6 +141,17 @@ class Parabola(Curve):
     def unit_tangents(self) -> np.ndarray:
         """Unit travel-direction tangents at every sampled point."""
         return self._unit_tangents.copy()
+
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        target = min(max(float(s), 0.0), self.length)
+        t = float(np.interp(target, self._arc_lengths, self._t_samples))
+        point = (
+            self.p0
+            + t * self._v
+            + (4.0 * self.sag * t * (1.0 - t)) * self._n_left
+        )
+        derivative = self._v + (4.0 * self.sag * (1.0 - 2.0 * t)) * self._n_left
+        return point, derivative / norm(derivative)
 
 
 def _solve_catenary_parameter(chord: float, sag: float) -> float:
@@ -170,27 +212,37 @@ class Catenary(Curve):
         n_left = left_normal(u)
         magnitude = abs(self.sag)
         direction = 1.0 if self.sag >= 0.0 else -1.0
+        self._u = u
+        self._n_left = n_left
+        self._direction = direction
+        self._chord = chord
         if magnitude < 1e-12:
             self.a = math.inf
             steps = 1
+            self._end_cosh = 1.0
         else:
             self.a = _solve_catenary_parameter(chord, magnitude)
             steps = min(max(int(math.ceil(math.sqrt(magnitude / tol))), 8), 4096)
+            self._end_cosh = math.cosh(0.5 * chord / self.a)
         x = np.linspace(-0.5 * chord, 0.5 * chord, steps + 1)
+        self._x_samples = x
         if magnitude < 1e-12:
             bump = np.zeros_like(x)
             slope = np.zeros_like(x)
         else:
-            end_cosh = math.cosh(0.5 * chord / self.a)
-            bump = direction * self.a * (end_cosh - np.cosh(x / self.a))
+            bump = direction * self.a * (self._end_cosh - np.cosh(x / self.a))
             slope = -direction * np.sinh(x / self.a)
         midpoint = 0.5 * (self.p0 + self.p1)
+        self._midpoint = midpoint
         self.points = (
             midpoint[None, :] + x[:, None] * u[None, :] + bump[:, None] * n_left[None, :]
         )
         self.points[0] = self.p0
         self.points[-1] = self.p1
         self.length = polyline_length(self.points)
+        self._arc_lengths = np.concatenate(
+            [[0.0], np.cumsum(np.linalg.norm(np.diff(self.points, axis=0), axis=1))]
+        )
         derivative = u[None, :] + slope[:, None] * n_left[None, :]
         self._unit_tangents = derivative / np.linalg.norm(derivative, axis=1)[:, None]
         self._t0 = self._unit_tangents[0].copy()
@@ -207,6 +259,19 @@ class Catenary(Curve):
     def unit_tangents(self) -> np.ndarray:
         """Unit travel-direction tangents at every sampled point."""
         return self._unit_tangents.copy()
+
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        target = min(max(float(s), 0.0), self.length)
+        x = float(np.interp(target, self._arc_lengths, self._x_samples))
+        if abs(self.sag) < 1e-12:
+            bump = 0.0
+            slope = 0.0
+        else:
+            bump = self._direction * self.a * (self._end_cosh - math.cosh(x / self.a))
+            slope = -self._direction * math.sinh(x / self.a)
+        point = self._midpoint + x * self._u + bump * self._n_left
+        derivative = self._u + slope * self._n_left
+        return point, derivative / norm(derivative)
 
 
 class CircularArc(Curve):
@@ -257,6 +322,14 @@ class CircularArc(Curve):
     def end_tangent(self) -> np.ndarray:
         a = self.start_angle + self.sweep
         return np.array([-math.sin(a), math.cos(a)]) * self._direction_sign()
+
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        target = min(max(float(s), 0.0), self.length)
+        sign = self._direction_sign()
+        angle = self.start_angle + sign * target / self.radius
+        point = self.center + self.radius * np.array([math.cos(angle), math.sin(angle)])
+        tangent = np.array([-math.sin(angle), math.cos(angle)]) * sign
+        return point, tangent
 
 
 class TangentArc(CircularArc):
@@ -390,3 +463,154 @@ class Biarc(Curve):
 
     def end_tangent(self) -> np.ndarray:
         return self.components[-1].end_tangent()
+
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        target = min(max(float(s), 0.0), self.length)
+        first = self.components[0]
+        if target <= first.length:
+            return first.locate_by_length(target)
+        return self.components[1].locate_by_length(target - first.length)
+
+
+class SampledCurve(Curve):
+    """Generic sampled curve with stored unit tangents (used for trimmed curves)."""
+
+    def __init__(self, points, tangents, kind: str, info: dict[str, Any] | None = None):
+        pts = np.asarray(points, dtype=float)
+        tans = np.asarray(tangents, dtype=float)
+        if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
+            raise ValueError("SampledCurve needs at least two 2D points")
+        if tans.shape != pts.shape:
+            raise ValueError("SampledCurve tangents must match the points shape")
+        lengths = np.linalg.norm(tans, axis=1)
+        if np.any(lengths < 1e-12):
+            raise ValueError("SampledCurve tangents must be non-zero vectors")
+        self.points = pts
+        self._unit_tangents = tans / lengths[:, None]
+        self._arc_lengths = np.concatenate(
+            [[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+        )
+        self.length = float(self._arc_lengths[-1])
+        if self.length < 1e-9:
+            raise ValueError("SampledCurve has zero length")
+        self.kind = kind
+        self.info = dict(info or {})
+        self.info["trimmed"] = True
+
+    def start_tangent(self) -> np.ndarray:
+        return self._unit_tangents[0].copy()
+
+    def end_tangent(self) -> np.ndarray:
+        return self._unit_tangents[-1].copy()
+
+    def unit_tangents(self) -> np.ndarray:
+        return self._unit_tangents.copy()
+
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        target = min(max(float(s), 0.0), self.length)
+        pts = self.points
+        cumulative = self._arc_lengths
+        index = int(np.searchsorted(cumulative, target, side="right") - 1)
+        index = min(max(index, 0), len(pts) - 2)
+        span = cumulative[index + 1] - cumulative[index]
+        local = (target - cumulative[index]) / span if span > 0 else 0.0
+        local = min(max(local, 0.0), 1.0)
+        point = pts[index] + local * (pts[index + 1] - pts[index])
+        tangent = (1.0 - local) * self._unit_tangents[index] + local * self._unit_tangents[index + 1]
+        return point, tangent / norm(tangent)
+
+
+def _sample_unit_tangent(curve: Curve, index: int) -> np.ndarray:
+    tangents = getattr(curve, "_unit_tangents", None)
+    if tangents is not None and index < len(tangents):
+        return np.asarray(tangents[index], dtype=float)
+    point, tangent = curve.locate_by_length(float(curve._arc_lengths[index]) if hasattr(curve, "_arc_lengths") else 0.0)
+    return tangent
+
+
+def _trim_sampled_curve(curve: Curve, start_trim: float, end_trim: float) -> Curve:
+    """Trim a sampled curve (parabola, catenary, sampled curve) into a SampledCurve."""
+    length = curve.length
+    if start_trim <= 1e-12 and end_trim <= 1e-12:
+        return curve
+    p_start, t_start = curve.locate_by_length(start_trim)
+    p_end, t_end = curve.locate_by_length(length - end_trim)
+    pts = [p_start]
+    tans = [t_start]
+    cumulative = np.concatenate(
+        [[0.0], np.cumsum(np.linalg.norm(np.diff(curve.points, axis=0), axis=1))]
+    )
+    for index in range(1, len(curve.points) - 1):
+        position = float(cumulative[index])
+        if position > start_trim + 1e-9 and position < length - end_trim - 1e-9:
+            pts.append(curve.points[index])
+            tans.append(_sample_unit_tangent(curve, index))
+    pts.append(p_end)
+    tans.append(t_end)
+    return SampledCurve(np.array(pts, dtype=float), np.array(tans, dtype=float), curve.kind, curve.info)
+
+
+def trim_curve(curve: Curve, start_trim: float, end_trim: float, tol: float = 0.02) -> Curve | None:
+    """Return `curve` with `start_trim` / `end_trim` millimetres removed from its ends.
+
+    Returns None when the curve is (almost) completely consumed.
+    """
+    start_trim = float(start_trim)
+    end_trim = float(end_trim)
+    if start_trim < -1e-9 or end_trim < -1e-9:
+        raise ValueError("Trim lengths must be non-negative")
+    start_trim = max(start_trim, 0.0)
+    end_trim = max(end_trim, 0.0)
+    if start_trim + end_trim > curve.length + 1e-7:
+        raise ValueError("Trim lengths exceed the curve length")
+    if curve.length - start_trim - end_trim <= 1e-7:
+        return None
+    if start_trim <= 1e-12 and end_trim <= 1e-12:
+        return curve
+    if isinstance(curve, Line):
+        return Line(curve.p0 + curve._dir * start_trim, curve.p1 - curve._dir * end_trim)
+    if isinstance(curve, CircularArc):
+        sign = curve._direction_sign()
+        new_start = curve.start_angle + sign * start_trim / curve.radius
+        new_sweep = curve.sweep - sign * (start_trim + end_trim) / curve.radius
+        if abs(new_sweep) < 1e-12:
+            return None
+        info = dict(curve.info)
+        info["sweep_deg"] = math.degrees(new_sweep)
+        return CircularArc(curve.center, curve.radius, new_start, new_sweep, tol, kind=curve.kind, info=info)
+    if isinstance(curve, Biarc):
+        remaining_start = start_trim
+        components: list[Curve] = []
+        for component in curve.components:
+            if remaining_start <= 1e-12:
+                components.append(component)
+                continue
+            if remaining_start >= component.length - 1e-9:
+                remaining_start -= component.length
+                continue
+            trimmed = trim_curve(component, remaining_start, 0.0, tol)
+            remaining_start = 0.0
+            if trimmed is not None:
+                components.append(trimmed)
+        remaining_end = end_trim
+        kept: list[Curve] = []
+        for component in reversed(components):
+            if remaining_end <= 1e-12:
+                kept.append(component)
+                continue
+            if remaining_end >= component.length - 1e-9:
+                remaining_end -= component.length
+                continue
+            trimmed = trim_curve(component, 0.0, remaining_end, tol)
+            remaining_end = 0.0
+            if trimmed is not None:
+                kept.append(trimmed)
+        kept.reverse()
+        if not kept:
+            return None
+        if len(kept) == 1:
+            return kept[0]
+        if len(kept) == 2:
+            return Biarc(kept[0], kept[1], curve.split)
+        return _trim_sampled_curve(curve, start_trim, end_trim)
+    return _trim_sampled_curve(curve, start_trim, end_trim)

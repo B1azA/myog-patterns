@@ -8,6 +8,8 @@ nav:
   - Connections: connections.md
   - Corners and allowances: corners-and-allowances.md
   - Notches: notches.md
+  - Holes, windows and darts: holes-and-darts.md
+  - Seam matching: seam-matching.md
   - Symmetry and transforms: symmetry-and-transforms.md
   - Metadata and results: metadata.md
   - SVG sheets: sheets.md

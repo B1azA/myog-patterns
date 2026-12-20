@@ -106,6 +106,44 @@ def sample_arc(center, radius: float, start_angle: float, sweep: float, tol: flo
     return c[None, :] + radius * np.column_stack([np.cos(angles), np.sin(angles)])
 
 
+def point_in_polygon(point, polygon) -> bool:
+    """Even-odd ray casting test: True when `point` lies inside `polygon`."""
+    x, y = float(point[0]), float(point[1])
+    poly = np.asarray(polygon, dtype=float)
+    xi, yi = poly[:, 0], poly[:, 1]
+    xj, yj = np.roll(xi, 1), np.roll(yi, 1)
+    crosses = (yi > y) != (yj > y)
+    denominator = yj - yi
+    safe = np.where(denominator == 0.0, 1e-300, denominator)
+    x_intersection = (xj - xi) * (y - yi) / safe + xi
+    return bool(np.sum(crosses & (x < x_intersection)) % 2 == 1)
+
+
+def _segments(points, closed: bool) -> tuple[np.ndarray, np.ndarray]:
+    pts = np.asarray(points, dtype=float)
+    if closed:
+        return pts, np.roll(pts, -1, axis=0)
+    return pts[:-1], pts[1:]
+
+
+def polylines_intersect(poly_a, poly_b, closed_a: bool = True, closed_b: bool = True) -> bool:
+    """Return True when any segment of `poly_a` intersects or touches a segment of `poly_b`."""
+    a1, a2 = _segments(poly_a, closed_a)
+    b1, b2 = _segments(poly_b, closed_b)
+    if len(a1) == 0 or len(b1) == 0:
+        return False
+    d1 = a2 - a1
+    d2 = b2 - b1
+    denom = d1[:, None, 0] * d2[None, :, 1] - d1[:, None, 1] * d2[None, :, 0]
+    w = b1[None, :, :] - a1[:, None, :]
+    valid = np.abs(denom) > 1e-15
+    safe = np.where(valid, denom, 1.0)
+    t = (w[:, :, 0] * d2[None, :, 1] - w[:, :, 1] * d2[None, :, 0]) / safe
+    u = (w[:, :, 0] * d1[:, None, 1] - w[:, :, 1] * d1[:, None, 0]) / safe
+    hit = valid & (t >= -1e-9) & (t <= 1.0 + 1e-9) & (u >= -1e-9) & (u <= 1.0 + 1e-9)
+    return bool(np.any(hit))
+
+
 def has_self_intersection(points, closed: bool = True) -> bool:
     """Detect proper crossings between non-adjacent segments of a polyline."""
     pts = np.asarray(points, dtype=float)

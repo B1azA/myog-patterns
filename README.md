@@ -41,9 +41,17 @@ sheet.save("pattern.svg")
   `biarc_to`, `close` - with automatic radius solving, tangent-continuous biarcs
   and per-edge seam allowances.
 - **Rounded corners** by radius only: `corner_radius` / `corner_allowance` on a
-  connection (or on `start`), including concave (reflex) corners.
+  connection (or on `start`), including concave (reflex) corners and corners
+  involving curves (line-curve and curve-curve: parabola, catenary, arc, biarc).
 - **Cut line** offset with miter / bevel / round joins, miter limit, steps
   between different allowances and outward offset independent of point order.
+- **Holes and windows**: `Piece.add_hole(contour, allowance=..., label=...)`
+  with a closed `Piece` or a point polygon; the hole cut line is offset inward.
+- **Darts**: `result.add_dart(edge=..., at/distance=..., width=..., depth/apex=...)`
+  marks a wedge-shaped tuck from an edge to an apex inside the piece.
+- **Seam matching**: `match_seams()` / `result.match_seam()` compare stitch
+  lengths of edges or their parts, warn on mismatches and suggest or add
+  matching notches on both seams (`suggest_notches`, `add_notches`).
 - **Notches** at a fraction of an edge or at a distance in mm, defined in the
   connection or added with `result.add_notch(edge=..., at=..., label=...)`;
   drawn as ticks across stitch and cut lines with optional labels.
@@ -91,6 +99,8 @@ and can be served with `uv run mkdocs serve`:
 - [Connections](docs/connections.md) - all connection methods and geometry conventions.
 - [Corners and allowances](docs/corners-and-allowances.md) - corner rounding, cut line offset and joins.
 - [Notches](docs/notches.md) - sewing notches and labels.
+- [Holes, windows and darts](docs/holes-and-darts.md) - inner cut-outs offset inward and shaping darts.
+- [Seam matching](docs/seam-matching.md) - compare seam lengths and suggest matching notches.
 - [Symmetry and transforms](docs/symmetry-and-transforms.md) - `mirror_join`, `translated`, `rotated`, `mirrored`, `renamed`.
 - [Metadata and results](docs/metadata.md) - piece metadata, fold edges, `BuildResult`, `EdgeInfo`, `JointInfo`.
 - [SVG sheets](docs/sheets.md) - all `Sheet` options and what is rendered.
@@ -113,6 +123,10 @@ and can be served with `uv run mkdocs serve`:
 | `06_smooth_transitions.py` | Single tangent arc vs. biarc |
 | `07_mirror_half_piece.py` | `mirror_join` and `rotated` / `mirrored` / `translated` / `renamed` |
 | `08_metadata_on_fold.py` | Metadata, fold edge, grainline, edge labels and length table |
+| `09_curve_corner_rounding.py` | Rounded corners between lines, parabolas and catenaries |
+| `10_window_hole.py` | Vinyl window (Piece contour) and handle hole (point polygon) offset inward |
+| `11_darts.py` | Darts by fraction, distance and explicit apex |
+| `12_seam_matching.py` | Seam matching, mismatch report and suggested matching notches |
 
 ## Conventions
 
@@ -129,9 +143,11 @@ and can be served with `uv run mkdocs serve`:
 ```
 src/myog_patterns/
   geometry.py   # vector helpers, arc sampling, self-intersection check
-  curves.py     # Line, Parabola, Catenary, CircularArc, TangentArc, Biarc
+  curves.py     # Line, Parabola, Catenary, CircularArc, TangentArc, Biarc, SampledCurve, trim_curve
+  fillets.py    # numerical tangent-arc fillets for line-curve and curve-curve corners
   offset.py     # per-edge offsets and corner joins (cut line)
-  piece.py      # Piece builder, corner rounding, notches, metadata, transforms, BuildResult
+  piece.py      # Piece builder, corner rounding, notches, holes, darts, metadata, transforms, BuildResult
+  seams.py      # seam length matching and notch suggestions
   svg.py        # Sheet layout and SVG rendering
 examples/       # short focused example scripts
 tests/          # pytest test suite
@@ -140,7 +156,10 @@ docs/           # MkDocs documentation
 
 ## Current limitations
 
-- Corner rounding only supports corners between two straight lines.
+- Curve corners are solved numerically; the fillet radius must fit on both
+  adjacent curves near the corner, otherwise `build()` raises `ValueError`.
+- Holes are only supported on closed pieces and cannot contain other holes;
+  `mirror_join` does not combine with holes.
 - Curves are exported as polylines sampled to `tolerance` mm (default 0.02 mm).
 - Transformed copies keep their name; use `renamed()` before adding several
   copies of the same piece to one sheet.

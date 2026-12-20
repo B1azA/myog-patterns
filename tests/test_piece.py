@@ -437,17 +437,6 @@ def test_geometry_validation_errors():
             Piece("e").start((0, 0), corner_radius=20).line_to((10, 0)).line_to((10, 10))
             .line_to((0, 10)).close().build()
         )
-    # corner rounding only between two straight lines
-    with pytest.raises(ValueError, match="only supported between two straight lines"):
-        (
-            Piece("e").start((0, 0)).parabola_to((10, 0), sag=2, corner_radius=5)
-            .line_to((20, 10)).close().build()
-        )
-    with pytest.raises(ValueError, match="only supported between two straight lines"):
-        (
-            Piece("e").start((0, 0)).line_to((10, 0)).line_to((10, 10), corner_radius=2)
-            .catenary_to((0, 10), sag=2).close().build()
-        )
     # tangent arc target on the start tangent line
     with pytest.raises(ValueError, match="lies on the start tangent line"):
         (

@@ -47,7 +47,12 @@ What `mirror_join` does:
 - recomputes the joints: at the mirror line the joints are smooth when the
   outline meets the line at a right angle, otherwise the kink angle is reported
   as usual;
+- mirrors darts: every dart on the half piece gets a twin on the mirrored edge
+  (opening endpoints swapped, apex mirrored);
 - copies all metadata (`qty`, `material`, `note`, `grainline`, `on_fold`).
+
+`mirror_join` cannot be combined with holes: holes are only supported on
+closed pieces, and a half piece for `mirror_join` must be open.
 
 The half piece should use `offset_side="left"` for the contour direction shown
 above (start on the axis, travel around the outside with the interior on your
@@ -76,8 +81,8 @@ closed half piece and use `fold=True` on the edge lying on the fold - see
 
 `translated`, `rotated` and `mirrored` return a **new independent**
 `BuildResult`; the original is not modified. Stitch line, cut line, edges,
-edge metadata (`info["center"]` etc.), joints, notches, tangents, normals and
-piece metadata are all transformed.
+edge metadata (`info["center"]` etc.), joints, notches, holes, darts, tangents,
+normals and piece metadata are all transformed.
 
 ```python
 result = piece.build()

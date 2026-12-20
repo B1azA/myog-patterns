@@ -63,12 +63,42 @@ If the seam allowance of a reflex arc is greater than or equal to its radius,
 the cut line would collapse through the arc centre; `build()` raises
 `ValueError: seam allowance ... is too large for an arc with radius ...`.
 
+### Corners involving curves
+
+`corner_radius` also works when one or both adjacent edges are curves:
+parabolas, catenaries, circular arcs / tangent arcs and biarcs. For
+line-line corners the exact closed-form fillet is used; for line-curve and
+curve-curve corners the library solves numerically for the circle of radius
+`R` tangent to both curves near the corner, trims both curves at the tangent
+points and inserts the fillet arc. Trimmed parabolas and catenaries keep their
+original kind and `sag` (with `info["trimmed"] = True`); trimmed arcs are
+shortened concentric arcs.
+
+```python
+# line -> parabola corner at (180, 0) and parabola -> line corner at (180, 110)
+Piece("panel")
+    .start((30, 0))
+    .line_to((180, 0), allowance=10, corner_radius=20)                 # line -> parabola
+    .parabola_to((180, 110), sag=10, allowance=10, corner_radius=20)   # parabola -> line
+    .line_to((30, 110), allowance=10)
+    .close(allowance=10)
+```
+
+- The radius must fit on both curves near the corner. If no tangent circle of
+  radius `R` exists on the two edges, `build()` raises
+  `ValueError: corner_radius at vertex pN between eI (kind) and eJ (kind):
+  cannot fit a fillet of radius ... mm between these curves; reduce the corner
+  radius`.
+- If the trimming would consume an entire edge, the same "corner_radius too
+  large" validation and consumed-edge handling as for lines applies.
+- If the two edges already meet tangentially (for example a line followed by a
+  `tangent_arc_to` that starts tangent to it), the corner is straight and the
+  radius is ignored with a warning.
+- The fillet arc allowance follows the same rules as for lines:
+  `corner_allowance` if given, otherwise the allowance of the incoming edge.
+
 ### Limits and edge cases
 
-- Rounded corners are supported **only between two straight lines**. For a
-  corner between curves (or curve and line) the library raises
-  `ValueError: ... rounded corners are only supported between two straight lines`.
-  Use `tangent_arc_to` or `biarc_to` for smooth transitions involving curves.
 - If the radius does not fit into the adjacent edges, `build()` raises
   `ValueError: corner_radius too large: edge eN is ... mm long but corner
   rounding needs ... mm in total`.

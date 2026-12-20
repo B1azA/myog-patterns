@@ -14,3 +14,7 @@ Run any of them with `uv run python examples/<script>.py` from the repository ro
 | `06_smooth_transitions.py` | Single tangent arc vs biarc between straight sections |
 | `07_mirror_half_piece.py` | Half pattern + `mirror_join`, `rotated`, `mirrored`, `translated`, `renamed` |
 | `08_metadata_on_fold.py` | Metadata (`qty`, `on_fold`, `material`, `note`, `grainline`), fold edges, labels and table |
+| `09_curve_corner_rounding.py` | Rounded corners between lines, parabolas and catenaries |
+| `10_window_hole.py` | Holes/windows via `Piece.add_hole` (Piece contour and point polygon), cut offset inward |
+| `11_darts.py` | Darts via `BuildResult.add_dart` (fraction, distance + explicit apex) |
+| `12_seam_matching.py` | Seam matching, mismatch report and suggested matching notches |

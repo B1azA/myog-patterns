@@ -19,9 +19,17 @@ Public API::
     sheet.save("demo.svg")
 """
 
-from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, TangentArc
+from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, SampledCurve, TangentArc
 from .geometry import as_point
-from .piece import BuildResult, EdgeInfo, JointInfo, Notch, NotchMark, Piece, edge_letter
+from .piece import BuildResult, Dart, EdgeInfo, JointInfo, Notch, NotchMark, Piece, edge_letter
+from .seams import (
+    NotchPlacement,
+    SeamMatch,
+    SeamMismatchWarning,
+    SeamNotchSuggestion,
+    SeamPart,
+    match_seams,
+)
 from .svg import Sheet
 
 __all__ = [
@@ -32,11 +40,19 @@ __all__ = [
     "JointInfo",
     "Notch",
     "NotchMark",
+    "Dart",
     "edge_letter",
+    "SeamPart",
+    "SeamMatch",
+    "SeamNotchSuggestion",
+    "NotchPlacement",
+    "SeamMismatchWarning",
+    "match_seams",
     "Curve",
     "Line",
     "Parabola",
     "Catenary",
+    "SampledCurve",
     "CircularArc",
     "TangentArc",
     "Biarc",

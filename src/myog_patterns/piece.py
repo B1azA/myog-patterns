@@ -8,13 +8,26 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, TangentArc
+from .curves import (
+    Biarc,
+    Catenary,
+    CircularArc,
+    Curve,
+    Line,
+    Parabola,
+    SampledCurve,
+    TangentArc,
+    trim_curve,
+)
+from .fillets import fit_curve_fillet
 from .geometry import (
     as_point,
     dot,
     has_self_intersection,
     left_normal,
     norm,
+    point_in_polygon,
+    polylines_intersect,
     signed_area,
     unit,
     wrap_angle,
@@ -100,6 +113,37 @@ class NotchMark:
 
     def describe(self) -> str:
         text = f"notch {self.edge_letter} at {self.distance:.1f} mm ({self.at * 100:.0f}%)"
+        if self.label:
+            text += f" '{self.label}'"
+        return text
+
+
+@dataclass
+class Dart:
+    """A dart (wedge-shaped tuck) marked inside a piece from an edge to an apex."""
+
+    edge: int
+    edge_letter: str
+    at: float
+    distance: float
+    width: float
+    depth: float
+    point_a: np.ndarray
+    point_b: np.ndarray
+    center: np.ndarray
+    apex: np.ndarray
+    label: str | None = None
+
+    @property
+    def leg_lengths(self) -> tuple[float, float]:
+        """Stitch lengths of the two dart legs (opening end to apex)."""
+        return norm(self.apex - self.point_a), norm(self.apex - self.point_b)
+
+    def describe(self) -> str:
+        text = (
+            f"dart {self.edge_letter} at {self.distance:.1f} mm, width {self.width:g} mm, "
+            f"depth {self.depth:.1f} mm"
+        )
         if self.label:
             text += f" '{self.label}'"
         return text
@@ -212,6 +256,8 @@ class BuildResult:
     material: str | None = None
     note: str | None = None
     grainline: str | None = None
+    holes: list["BuildResult"] = field(default_factory=list)
+    darts: list[Dart] = field(default_factory=list)
 
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
@@ -265,6 +311,134 @@ class BuildResult:
         self.notches.append(mark)
         return mark
 
+    # ----------------------------------------------------------------- darts
+
+    def add_dart(
+        self,
+        edge: int,
+        *,
+        at: float | None = None,
+        distance: float | None = None,
+        width: float,
+        depth: float | None = None,
+        apex=None,
+        label: str | None = None,
+    ) -> Dart:
+        """Add a dart on an edge: a wedge from the edge to an apex inside the piece.
+
+        The opening is centred at `at` (fraction 0..1 of the edge) or `distance`
+        (mm from the edge start) and is `width` mm wide along the stitch edge.
+        The apex is either `depth` mm perpendicular inside from the edge centre,
+        or an explicit `apex=(x, y)` point on the inner side of the edge.
+        """
+        if not 0 <= int(edge) < len(self.edges):
+            raise ValueError(f"Edge index {edge} is out of range (piece has {len(self.edges)} edges)")
+        if (at is None) == (distance is None):
+            raise ValueError("add_dart() needs exactly one of 'at' (fraction 0..1) or 'distance' (mm)")
+        if (depth is None) == (apex is None):
+            raise ValueError("add_dart() needs exactly one of 'depth' (mm) or 'apex' (x, y)")
+        width_value = float(width)
+        if not math.isfinite(width_value) or width_value <= 0.0:
+            raise ValueError("Dart width must be a positive number of mm")
+        if label is not None and not isinstance(label, str):
+            raise ValueError("Dart label must be a string or None")
+        info = self.edges[int(edge)]
+        length = info.length
+        if at is not None:
+            fraction = float(at)
+            if not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
+                raise ValueError(f"Dart 'at' must be a fraction between 0 and 1, got {at!r}")
+            centre_distance = fraction * length
+        else:
+            centre_distance = float(distance)
+            if not math.isfinite(centre_distance) or centre_distance < 0.0 or centre_distance > length + 1e-7:
+                raise ValueError(
+                    f"Dart distance {distance!r} mm is outside edge {info.letter} (length {length:.2f} mm)"
+                )
+            centre_distance = min(max(centre_distance, 0.0), length)
+        start_distance = centre_distance - 0.5 * width_value
+        end_distance = centre_distance + 0.5 * width_value
+        if start_distance < -1e-7 or end_distance > length + 1e-7:
+            raise ValueError(
+                f"Dart opening ({width_value:g} mm wide) does not fit inside edge {info.letter} "
+                f"(length {length:.2f} mm)"
+            )
+        start_fraction = min(max(start_distance / length, 0.0), 1.0)
+        centre_fraction = min(max(centre_distance / length, 0.0), 1.0)
+        end_fraction = min(max(end_distance / length, 0.0), 1.0)
+        point_a, _ = _locate_on_polyline(info.points, start_fraction)
+        point_b, _ = _locate_on_polyline(info.points, end_fraction)
+        center, tangent = _locate_on_polyline(info.points, centre_fraction)
+        outward = left_normal(tangent) * self.outward_sign
+        inward = -outward
+        if depth is not None:
+            depth_value = float(depth)
+            if not math.isfinite(depth_value) or depth_value <= 0.0:
+                raise ValueError("Dart depth must be a positive number of mm")
+            apex_point = center + inward * depth_value
+        else:
+            apex_point = as_point(apex)
+            along = float(dot(apex_point - center, inward))
+            if along <= 1e-9:
+                raise ValueError("Dart apex must lie on the inner side of the edge")
+            depth_value = along
+        if self.closed and not point_in_polygon(apex_point, self.stitch):
+            raise ValueError("Dart apex must lie inside the piece")
+        dart = Dart(
+            edge=info.index,
+            edge_letter=info.letter,
+            at=centre_fraction,
+            distance=centre_distance,
+            width=width_value,
+            depth=depth_value,
+            point_a=point_a,
+            point_b=point_b,
+            center=center,
+            apex=apex_point,
+            label=label,
+        )
+        self.darts.append(dart)
+        return dart
+
+    # ----------------------------------------------------------------- seams
+
+    def edge_length(self, edge: int, start: float = 0.0, end: float = 1.0) -> float:
+        """Stitch length of an edge, or of the part between fractions `start` and `end`."""
+        from .seams import SeamPart
+
+        return SeamPart(self, edge, start, end).length
+
+    def seam_part(self, edge: int, start: float = 0.0, end: float = 1.0, label: str | None = None):
+        """Return a `SeamPart` reference for seam matching and notch suggestions."""
+        from .seams import SeamPart
+
+        return SeamPart(self, edge, start, end, label)
+
+    def match_seam(
+        self,
+        edge: int,
+        other: "BuildResult",
+        other_edge: int,
+        *,
+        start: float = 0.0,
+        end: float = 1.0,
+        other_start: float = 0.0,
+        other_end: float = 1.0,
+        tolerance: float = 0.0,
+        warn: bool = True,
+        strict: bool = False,
+    ):
+        """Compare this edge (or its part) with an edge of another piece."""
+        from .seams import SeamPart, match_seams
+
+        return match_seams(
+            SeamPart(self, edge, start, end),
+            SeamPart(other, other_edge, other_start, other_end),
+            tolerance=tolerance,
+            warn=warn,
+            strict=strict,
+        )
+
     # ---------------------------------------------------------- transforms
 
     def renamed(self, name: str, label: str | None = None) -> "BuildResult":
@@ -290,6 +464,8 @@ class BuildResult:
             material=self.material,
             note=self.note,
             grainline=self.grainline,
+            holes=list(self.holes),
+            darts=list(self.darts),
         )
         values.update(overrides)
         return BuildResult(**values)
@@ -354,6 +530,23 @@ class BuildResult:
                     edge_letter=notch.edge_letter,
                 )
             )
+        new_holes = [hole._transformed(point_fn, linear, name=hole.name) for hole in self.holes]
+        new_darts = [
+            Dart(
+                edge=dart.edge,
+                edge_letter=dart.edge_letter,
+                at=dart.at,
+                distance=dart.distance,
+                width=dart.width,
+                depth=dart.depth,
+                point_a=tp(dart.point_a),
+                point_b=tp(dart.point_b),
+                center=tp(dart.center),
+                apex=tp(dart.apex),
+                label=dart.label,
+            )
+            for dart in self.darts
+        ]
         return self._copy(
             name=self.name if name is None else name,
             stitch=tp(self.stitch),
@@ -363,6 +556,8 @@ class BuildResult:
             outward_sign=new_outward,
             notches=new_notches,
             warnings=list(self.warnings),
+            holes=new_holes,
+            darts=new_darts,
         )
 
     def translated(self, dx: float, dy: float) -> "BuildResult":
@@ -416,6 +611,8 @@ class BuildResult:
             raise ValueError(
                 "mirror_join() needs an open half piece: build the half outline without close()"
             )
+        if self.holes:
+            raise ValueError("mirror_join() does not support pieces with holes yet")
         if axis not in ("x", "y"):
             raise ValueError("axis must be 'x' or 'y'")
         position = float(at)
@@ -540,6 +737,44 @@ class BuildResult:
                     edge_letter=edge_letter(new_edge_index),
                 )
             )
+        def mirror_point(point: np.ndarray) -> np.ndarray:
+            out = np.asarray(point, dtype=float).copy()
+            out[coordinate] = 2.0 * position - out[coordinate]
+            return out
+
+        darts: list[Dart] = [
+            Dart(
+                edge=dart.edge,
+                edge_letter=edge_letter(dart.edge),
+                at=dart.at,
+                distance=dart.distance,
+                width=dart.width,
+                depth=dart.depth,
+                point_a=dart.point_a.copy(),
+                point_b=dart.point_b.copy(),
+                center=dart.center.copy(),
+                apex=dart.apex.copy(),
+                label=dart.label,
+            )
+            for dart in self.darts
+        ]
+        for dart in self.darts:
+            new_edge_index = 2 * edge_count - 1 - dart.edge
+            darts.append(
+                Dart(
+                    edge=new_edge_index,
+                    edge_letter=edge_letter(new_edge_index),
+                    at=1.0 - dart.at,
+                    distance=full_edges[new_edge_index].length - dart.distance,
+                    width=dart.width,
+                    depth=dart.depth,
+                    point_a=mirror_point(dart.point_b),
+                    point_b=mirror_point(dart.point_a),
+                    center=mirror_point(dart.center),
+                    apex=mirror_point(dart.apex),
+                    label=dart.label,
+                )
+            )
         return self._copy(
             closed=True,
             stitch=stitch,
@@ -548,6 +783,7 @@ class BuildResult:
             joints=joints,
             outward_sign=outward,
             notches=notches,
+            darts=darts,
             warnings=list(self.warnings),
         )
 
@@ -574,6 +810,17 @@ class BuildResult:
             lines.append(f"  {edge.describe()}")
         for notch in self.notches:
             lines.append(f"  {notch.describe()}")
+        for hole in self.holes:
+            hole_width, hole_height = hole.size
+            lines.append(
+                f"  hole '{hole.label}': {hole_width:.2f} x {hole_height:.2f} mm, {len(hole.edges)} edges"
+            )
+            for edge in hole.edges:
+                lines.append(f"    {edge.describe()}")
+            for notch in hole.notches:
+                lines.append(f"    {notch.describe()}")
+        for dart in self.darts:
+            lines.append(f"  {dart.describe()}")
         non_smooth = [joint for joint in self.joints if not joint.smooth]
         if non_smooth:
             described = ", ".join(
@@ -694,8 +941,84 @@ class Piece:
         self._start_corner: _CornerSpec | None = None
         self._steps: list[_Step] = []
         self._closed = False
+        self._holes: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------ builder
+
+    def add_hole(
+        self,
+        contour,
+        *,
+        allowance=None,
+        label: str | None = None,
+        join_style: str | None = None,
+        miter_limit: float | None = None,
+    ) -> "Piece":
+        """Add a closed hole or window contour inside a closed piece.
+
+        `contour` is either a closed `Piece` (so the hole can use corner
+        radii, curves, its own per-edge allowances and notches) or a sequence
+        of `(x, y)` points for a straight-sided polygon. The cut line of every
+        hole is offset **inward** (into the hole) by its seam allowance.
+        Optional `allowance` overrides the allowance of all hole edges;
+        `label` names the hole; `join_style` and `miter_limit` override the
+        contour's join settings for the hole cut line.
+        """
+        allowance_value = None if allowance is None else _check_allowance(allowance)
+        if label is not None and not isinstance(label, str):
+            raise ValueError("Hole label must be a string or None")
+        if join_style is not None and join_style not in ("miter", "bevel", "round"):
+            raise ValueError("join_style must be 'miter', 'bevel' or 'round'")
+        miter_limit_value = None
+        if miter_limit is not None:
+            miter_limit_value = float(miter_limit)
+            if not math.isfinite(miter_limit_value) or miter_limit_value <= 1.0:
+                raise ValueError("miter_limit must be a finite number greater than 1")
+        if isinstance(contour, Piece):
+            if not contour._closed:
+                raise ValueError(
+                    "add_hole(): the hole contour must be a closed Piece "
+                    "(add close() or return to its start point)"
+                )
+            if contour._holes:
+                raise ValueError("add_hole(): holes cannot contain other holes")
+            contour_piece = contour
+        else:
+            try:
+                raw_points = list(contour)
+            except TypeError:
+                raise ValueError(
+                    "add_hole() expects a closed Piece or a sequence of (x, y) points"
+                ) from None
+            points = [as_point(point) for point in raw_points]
+            if len(points) >= 2 and norm(points[0] - points[-1]) < 1e-7:
+                points = points[:-1]
+            if len(points) < 3:
+                raise ValueError("add_hole(): a hole polygon needs at least three distinct points")
+            hole_index = len(self._holes) + 1
+            hole_name = label or f"{self.name}_hole{hole_index}"
+            contour_piece = Piece(
+                hole_name,
+                label=hole_name,
+                join_style=join_style or self.join_style,
+                miter_limit=miter_limit_value if miter_limit_value is not None else self.miter_limit,
+                tolerance=self.tolerance,
+            )
+            edge_allowance = allowance_value if allowance_value is not None else 0.0
+            contour_piece.start(points[0])
+            for point in points[1:]:
+                contour_piece.line_to(point, allowance=edge_allowance)
+            contour_piece.close(allowance=edge_allowance)
+        self._holes.append(
+            {
+                "contour": contour_piece,
+                "allowance": allowance_value,
+                "label": label,
+                "join_style": join_style,
+                "miter_limit": miter_limit_value,
+            }
+        )
+        return self
 
     def start(self, point, *, corner_radius=None, corner_allowance=None) -> "Piece":
         if self._start is not None:
@@ -853,13 +1176,42 @@ class Piece:
     # -------------------------------------------------------------------- build
 
     def build(self) -> BuildResult:
+        return self._build_result()
+
+    def _build_result(
+        self,
+        *,
+        inward: bool = False,
+        allowance_override=None,
+        label_override: str | None = None,
+        name_override: str | None = None,
+        join_style_override: str | None = None,
+        miter_limit_override: float | None = None,
+    ) -> BuildResult:
         if self._start is None:
             raise ValueError("Piece has no start point; call start() first")
         if not self._steps:
             raise ValueError("Piece has no connections; add at least one connection")
+        if inward and self._holes:
+            raise ValueError("add_hole(): holes cannot contain other holes")
+        allowance_override_value = (
+            None if allowance_override is None else _check_allowance(allowance_override)
+        )
+        join_style_value = join_style_override or self.join_style
+        if join_style_value not in ("miter", "bevel", "round"):
+            raise ValueError("join_style must be 'miter', 'bevel' or 'round'")
+        miter_limit_value = (
+            self.miter_limit if miter_limit_override is None else float(miter_limit_override)
+        )
+        if not math.isfinite(miter_limit_value) or miter_limit_value <= 1.0:
+            raise ValueError("miter_limit must be a finite number greater than 1")
+        result_name = name_override if name_override is not None else self.name
+        result_label = label_override if label_override is not None else self.label
         steps = self._steps
         n_edges = len(steps)
         closed = self._closed
+        if inward and not closed:
+            raise ValueError("hole contour must be closed")
         targets = [step.target for step in steps]
         if closed:
             if n_edges < 2:
@@ -973,15 +1325,8 @@ class Piece:
             outgoing = j % n_edges if closed else j
             curve_in = raw[incoming]
             curve_out = raw[outgoing]
-            if curve_in.kind != "line" or curve_out.kind != "line":
-                raise ValueError(
-                    f"corner_radius at vertex p{j}: rounded corners are only supported between two straight "
-                    f"lines (incoming: {curve_in.kind}, outgoing: {curve_out.kind}); use tangent_arc_to() "
-                    "or biarc_to() for smooth transitions involving curves"
-                )
-            assert isinstance(curve_in, Line) and isinstance(curve_out, Line)
-            u_in = curve_in._dir
-            u_out = curve_out._dir
+            u_in = curve_in.end_tangent()
+            u_out = curve_out.start_tangent()
             ray_back = -u_in
             cos_theta = max(-1.0, min(1.0, dot(ray_back, u_out)))
             theta = math.acos(cos_theta)
@@ -991,19 +1336,42 @@ class Piece:
             if theta < 1e-4:
                 raise ValueError(f"corner at p{j} is too sharp to round (interior angle {math.degrees(theta):.2f} deg)")
             radius = spec.radius
-            trim = radius / math.tan(0.5 * theta)
-            trims_end[incoming] += trim
-            trims_start[outgoing] += trim
-            corner_point = vertex(j)
-            bisector = unit(ray_back + u_out, "corner bisector")
-            center = corner_point + bisector * (radius / math.sin(0.5 * theta))
-            t1 = corner_point - u_in * trim
-            t2 = corner_point + u_out * trim
-            a1 = math.atan2(t1[1] - center[1], t1[0] - center[0])
-            a2 = math.atan2(t2[1] - center[1], t2[0] - center[0])
-            sweep = wrap_angle(a2 - a1)
-            arc = CircularArc(center, radius, a1, sweep, self.tolerance, kind="fillet_arc")
-            fillet_allowance = spec.allowance if spec.allowance is not None else steps[incoming].allowance
+            if curve_in.kind == "line" and curve_out.kind == "line":
+                # Exact closed-form fillet between two straight lines.
+                assert isinstance(curve_in, Line) and isinstance(curve_out, Line)
+                dir_in = curve_in._dir
+                dir_out = curve_out._dir
+                trim = radius / math.tan(0.5 * theta)
+                trim_in = trim
+                trim_out = trim
+                corner_point = vertex(j)
+                bisector = unit(ray_back + dir_out, "corner bisector")
+                center = corner_point + bisector * (radius / math.sin(0.5 * theta))
+                t1 = corner_point - dir_in * trim
+                t2 = corner_point + dir_out * trim
+                a1 = math.atan2(t1[1] - center[1], t1[0] - center[0])
+                a2 = math.atan2(t2[1] - center[1], t2[0] - center[0])
+                sweep = wrap_angle(a2 - a1)
+                arc = CircularArc(center, radius, a1, sweep, self.tolerance, kind="fillet_arc")
+            else:
+                # Numerical fillet for line-curve and curve-curve corners.
+                try:
+                    arc, trim_in, trim_out = fit_curve_fillet(
+                        curve_in, curve_out, radius, self.tolerance
+                    )
+                except ValueError as exc:
+                    raise ValueError(
+                        f"corner_radius at vertex p{j} between e{incoming} ({curve_in.kind}) "
+                        f"and e{outgoing} ({curve_out.kind}): {exc}"
+                    ) from exc
+            trims_end[incoming] += trim_in
+            trims_start[outgoing] += trim_out
+            if allowance_override_value is not None:
+                fillet_allowance = allowance_override_value
+            elif spec.allowance is not None:
+                fillet_allowance = spec.allowance
+            else:
+                fillet_allowance = steps[incoming].allowance
             fillets[j] = (arc, fillet_allowance)
 
         for i in range(n_edges):
@@ -1014,7 +1382,7 @@ class Piece:
                     f"needs {total_trim:.2f} mm in total; reduce the corner radius"
                 )
 
-        # Assemble final edges (trimmed lines with fillet arcs inserted).
+        # Assemble final edges (trimmed curves with fillet arcs inserted).
         final_edges: list[Curve] = []
         final_allowances: list[float] = []
         final_labels: list[str | None] = []
@@ -1022,15 +1390,14 @@ class Piece:
         final_notch_specs: list[list[Notch]] = []
         for i in range(n_edges):
             curve = raw[i]
-            allowance = steps[i].allowance
+            allowance = (
+                allowance_override_value if allowance_override_value is not None else steps[i].allowance
+            )
             label = steps[i].label
-            if curve.kind == "line" and (trims_start[i] > 0.0 or trims_end[i] > 0.0):
-                assert isinstance(curve, Line)
-                new_length = curve.length - trims_start[i] - trims_end[i]
-                if new_length > 1e-7:
-                    new_p0 = curve.p0 + curve._dir * trims_start[i]
-                    new_p1 = curve.p1 - curve._dir * trims_end[i]
-                    final_edges.append(Line(new_p0, new_p1))
+            if trims_start[i] > 1e-12 or trims_end[i] > 1e-12:
+                trimmed = trim_curve(curve, trims_start[i], trims_end[i], self.tolerance)
+                if trimmed is not None:
+                    final_edges.append(trimmed)
                     final_allowances.append(allowance)
                     final_labels.append(label)
                     final_folds.append(steps[i].fold)
@@ -1074,8 +1441,10 @@ class Piece:
             stitch = np.vstack(chunks)
 
         # Outward side: automatic for closed loops, chosen side for open pieces.
+        # Holes (inward=True) are offset in the opposite direction (into the hole).
         if closed:
-            outward_sign = 1.0 if signed_area(stitch) > 0.0 else -1.0
+            base_sign = 1.0 if signed_area(stitch) > 0.0 else -1.0
+            outward_sign = -base_sign if inward else base_sign
         else:
             outward_sign = 1.0 if self.offset_side == "left" else -1.0
 
@@ -1133,9 +1502,10 @@ class Piece:
             stitch,
             closed,
             side=self.offset_side,
-            join_style=self.join_style,
-            miter_limit=self.miter_limit,
+            join_style=join_style_value,
+            miter_limit=miter_limit_value,
             tolerance=self.tolerance,
+            inward=inward,
         )
         warnings.extend(cut_warnings)
         if closed and has_self_intersection(cut, closed=True):
@@ -1158,17 +1528,52 @@ class Piece:
             )
             for i, curve in enumerate(final_edges)
         ]
+        # Holes / windows: closed inner contours offset inward.
+        hole_results: list[BuildResult] = []
+        if not inward and self._holes:
+            if not closed:
+                raise ValueError("add_hole() is only supported on closed pieces")
+            for hole_spec in self._holes:
+                contour_piece: Piece = hole_spec["contour"]
+                hole_label = hole_spec["label"]
+                hole_name = hole_label or contour_piece.name
+                hole_result = contour_piece._build_result(
+                    inward=True,
+                    allowance_override=hole_spec["allowance"],
+                    label_override=hole_label,
+                    name_override=hole_name,
+                    join_style_override=hole_spec["join_style"],
+                    miter_limit_override=hole_spec["miter_limit"],
+                )
+                if polylines_intersect(stitch, hole_result.stitch, closed_a=True, closed_b=True):
+                    raise ValueError(
+                        f"hole '{hole_result.label}' crosses or touches the piece outline"
+                    )
+                if not point_in_polygon(hole_result.stitch[0], stitch):
+                    raise ValueError(f"hole '{hole_result.label}' is not inside the piece")
+                for other in hole_results:
+                    if (
+                        polylines_intersect(hole_result.stitch, other.stitch, True, True)
+                        or point_in_polygon(hole_result.stitch[0], other.stitch)
+                        or point_in_polygon(other.stitch[0], hole_result.stitch)
+                    ):
+                        raise ValueError(
+                            f"holes '{other.label}' and '{hole_result.label}' overlap or are nested"
+                        )
+                hole_results.append(hole_result)
+                warnings.extend(f"hole '{hole_result.label}': {w}" for w in hole_result.warnings)
+
         return BuildResult(
-            name=self.name,
-            label=self.label,
+            name=result_name,
+            label=result_label,
             closed=closed,
             stitch=stitch,
             cut=cut,
             edges=edge_infos,
             joints=joints,
             warnings=warnings,
-            join_style=self.join_style,
-            miter_limit=self.miter_limit,
+            join_style=join_style_value,
+            miter_limit=miter_limit_value,
             outward_sign=outward_sign,
             notches=notches,
             qty=self.qty,
@@ -1176,6 +1581,7 @@ class Piece:
             material=self.material,
             note=self.note,
             grainline=self.grainline,
+            holes=hole_results,
         )
 
     def mirror_join(self, axis: str = "x", at: float = 0.0) -> BuildResult:

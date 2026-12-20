@@ -31,9 +31,19 @@ sheet.save("pattern.svg")
   `biarc_to`, `close` - with smooth tangent handling, automatic radius solving
   and seam allowance per edge.
 - **Rounded corners**: `corner_radius` on a connection (or on `start`) rounds a
-  sharp corner by radius only, with automatic trimming of the neighbouring lines.
+  sharp corner by radius only - between two lines, a line and a curve, or two
+  curves (parabola, catenary, arc, biarc), with automatic trimming of the
+  neighbouring edges.
 - **Cut line**: per-edge seam allowance offset (outward for closed pieces,
   chosen side for open pieces) with miter / bevel / round joins and miter limit.
+- **Holes and windows**: closed inner contours via `Piece.add_hole(...)` (a
+  closed `Piece` or a point polygon); the hole cut line is offset inward into
+  the hole.
+- **Darts**: wedge-shaped tucks marked from an edge to an apex inside the piece
+  with `result.add_dart(edge=..., at/distance=..., width=..., depth/apex=...)`.
+- **Seam matching**: compare stitch lengths of edges or edge parts with
+  `match_seams(...)` / `result.match_seam(...)`, get warnings on mismatch and
+  suggest or add matching notches on both seams.
 - **Notches**: marks at a fraction of an edge or at a distance in millimetres,
   defined in the connection or added later with `result.add_notch(...)`; drawn
   as ticks across the stitch and cut lines, with optional labels.
@@ -74,8 +84,10 @@ uv add --editable ../myog-patterns
 ## Documentation map
 
 - [Connections](connections.md) - all connection methods, geometry conventions and parameters.
-- [Corners and allowances](corners-and-allowances.md) - rounded corners, cut line offsetting, joins, validation.
+- [Corners and allowances](corners-and-allowances.md) - rounded corners (lines and curves), cut line offsetting, joins, validation.
 - [Notches](notches.md) - sewing notches and labels.
+- [Holes, windows and darts](holes-and-darts.md) - inner cut-outs offset inward and shaping darts.
+- [Seam matching](seam-matching.md) - compare seam lengths and suggest matching notches.
 - [Symmetry and transforms](symmetry-and-transforms.md) - `mirror_join`, `translated`, `rotated`, `mirrored`, `renamed`.
 - [Metadata and results](metadata.md) - piece metadata, fold edges, `BuildResult`, `EdgeInfo`, `JointInfo`, `NotchMark`.
 - [SVG sheets](sheets.md) - `Sheet` options and everything that is rendered.
@@ -87,9 +99,11 @@ uv add --editable ../myog-patterns
 ```
 src/myog_patterns/
   geometry.py   # vector helpers, arc sampling, self-intersection check
-  curves.py     # Line, Parabola, Catenary, CircularArc, TangentArc, Biarc
+  curves.py     # Line, Parabola, Catenary, CircularArc, TangentArc, Biarc, SampledCurve, trim_curve
+  fillets.py    # numerical tangent-arc fillets for line-curve and curve-curve corners
   offset.py     # per-edge offsets and corner joins (cut line)
-  piece.py      # Piece builder, corner rounding, notches, metadata, transforms, BuildResult
+  piece.py      # Piece builder, corner rounding, notches, holes, darts, metadata, transforms, BuildResult
+  seams.py      # seam length matching and notch suggestions
   svg.py        # Sheet layout and SVG rendering
 examples/       # short focused example scripts
 tests/          # pytest test suite

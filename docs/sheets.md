@@ -38,6 +38,8 @@ the same `name` raises `ValueError`; use `renamed()` for transformed copies.
 | `show_edge_labels` | `False` | Draw the edge letter (`A`, `B`, `C`, ...) inside each edge next to the stitch line. |
 | `edge_label_color` | `"#0d47a1"` | Colour of edge letters. |
 | `show_length_table` | `False` | Draw a length table below every piece. |
+| `show_darts` | `True` | Draw dart legs, centre lines and labels. |
+| `dart_color` | `"#6a1b9a"` | Colour of dart lines and labels. |
 | `calibration_square` | `True` | Draw the 50 x 50 mm calibration square with the legend in the footer. |
 | `stitch_color` | `"#d32f2f"` | Colour of the dashed stitch line. |
 | `cut_color` | `"#000000"` | Colour of the solid cut line. |
@@ -57,10 +59,17 @@ Every piece is rendered inside an SVG group with `id` equal to the piece name:
 - **Fold edges** - for `edge.fold == True`: blue dash-dot line over the stitch
   line (class `fold`) and the rotated text "cut on fold" parallel to the edge
   (class `fold-label`).
+- **Holes / windows** - for every hole in `result.holes`: the cut polygon
+  (classes `cut hole-cut`), the dashed stitch polygon (`stitch hole-stitch`),
+  hole notches (`notch hole-notch`) and optional edge labels placed in the
+  material outside the hole stitch line. Hole cut lines are offset inward.
 - **Notches** - blue tick through stitch and cut line (class `notch`) and its
   optional label (class `notch-label`). The tick starts `notch_overhang`
   before the stitch line and ends `notch_overhang` beyond the cut line, so it
   always crosses both. Turn off with `show_notches=False`.
+- **Darts** - two solid lines from the opening ends to the apex (class `dart`),
+  a dashed centre line (class `dart-center`) and the optional dart label
+  (class `dart-label`), in `dart_color`. Turn off with `show_darts=False`.
 - **Edge labels** - with `show_edge_labels=True`, bold letters `A`, `B`, `C`, ...
   (class `edge-label`) placed 3.4 mm inside the stitch line at the middle of
   each edge. The same letters are used in the length table.
@@ -83,10 +92,11 @@ D      fillet_arc    47.12 mm  10 mm  fillet_arc
 E      closing edge  80.00 mm  10 mm  line
 ```
 
-  `Name` is the connection `label` if given, otherwise the edge kind. The table
-  width and height are included in the grid layout: pieces are centered
-  horizontally when their table is wider than the piece itself, and rows are
-  tall enough for the table.
+  `Name` is the connection `label` if given, otherwise the edge kind. Edges of
+  holes are appended to the same table with a hole prefix in the Edge column
+  (`H1.A`, `H1.B`, ... for the first hole). The table width and height are
+  included in the grid layout: pieces are centered horizontally when their
+  table is wider than the piece itself, and rows are tall enough for the table.
 
 ## Layout and footer
 
