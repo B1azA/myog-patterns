@@ -116,6 +116,7 @@ class Sheet:
         show_length_table: bool = False,
         show_darts: bool = True,
         dart_color: str = "#6a1b9a",
+        show_fold_lines: bool = True,
         calibration_square: bool = True,
         stitch_color: str = "#d32f2f",
         cut_color: str = "#000000",
@@ -146,6 +147,7 @@ class Sheet:
         self.show_length_table = show_length_table
         self.show_darts = show_darts
         self.dart_color = dart_color
+        self.show_fold_lines = bool(show_fold_lines)
         self.calibration_square = calibration_square
         self.stitch_color = stitch_color
         self.cut_color = cut_color
@@ -517,6 +519,8 @@ class Sheet:
         )
         self._draw_holes(dwg, group, item)
         self._draw_fold_edges(dwg, group, item)
+        if self.show_fold_lines:
+            self._draw_fold_lines(dwg, group, item)
         self._draw_notches(dwg, group, item)
         if self.show_darts:
             self._draw_darts(dwg, group, item)
@@ -650,6 +654,44 @@ class Sheet:
                     class_="fold-label",
                 )
             )
+
+    def _draw_fold_lines(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        shift = item.shift
+        for fold_line in result.fold_lines:
+            points = [(round(float(x), 3), round(float(y), 3)) for x, y in fold_line.points + shift]
+            shape = dwg.polygon if fold_line.closed else dwg.polyline
+            group.add(
+                shape(
+                    points,
+                    fill="none",
+                    stroke=self.fold_color,
+                    stroke_width=0.35,
+                    stroke_dasharray="2,1.6",
+                    stroke_linejoin="round",
+                    class_="hem-fold",
+                )
+            )
+            if len(fold_line.points) >= 2:
+                middle, tangent = _polyline_point(fold_line.points, 0.5)
+                outward = left_normal(tangent) * result.outward_sign
+                label_point = middle - outward * 2.4 + shift
+                angle = math.degrees(math.atan2(float(tangent[1]), float(tangent[0])))
+                if angle > 90.0 or angle < -90.0:
+                    angle += 180.0
+                lx, ly = float(label_point[0]), float(label_point[1])
+                group.add(
+                    dwg.text(
+                        "fold",
+                        insert=(round(lx, 3), round(ly, 3)),
+                        text_anchor="middle",
+                        font_size="2.4",
+                        font_family="sans-serif",
+                        fill=self.fold_color,
+                        transform=f"rotate({angle:.2f} {lx:.2f} {ly:.2f})",
+                        class_="hem-fold-label",
+                    )
+                )
 
     def _draw_notches(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
         if not self.show_notches:

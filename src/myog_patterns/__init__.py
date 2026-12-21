@@ -31,7 +31,7 @@ from .fabric import FabricLayout, FabricPlacement, layout_fabric, piece_material
 from .geometry import as_point
 from .overview import Overview, build_overview
 from .parameters import ExpressionError, evaluate_expression, evaluate_variables
-from .piece import Annotation, BuildResult, Dart, EdgeInfo, JointInfo, Notch, NotchMark, Piece, edge_letter
+from .piece import Annotation, BuildResult, Dart, EdgeInfo, FoldLine, JointInfo, Notch, NotchMark, Piece, edge_letter
 from .spec import (
     PIECE_SPEC_FORMAT,
     PIECE_SPEC_VERSION,
@@ -71,6 +71,7 @@ __all__ = [
     "Notch",
     "NotchMark",
     "Dart",
+    "FoldLine",
     "Annotation",
     "edge_letter",
     "PIECE_SPEC_FORMAT",

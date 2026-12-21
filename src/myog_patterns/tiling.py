@@ -303,6 +303,38 @@ def _render_tile(
                             class_="fold-label",
                         )
                     )
+        # hem fold lines
+        if sheet.show_fold_lines:
+            for fold_line in result.fold_lines:
+                stroke_points(
+                    fold_line.points + shift,
+                    sheet.fold_color,
+                    0.35,
+                    dash="2,1.6",
+                    css_class="hem-fold",
+                    closed=fold_line.closed,
+                )
+                if len(fold_line.points) >= 2:
+                    middle, tangent = _polyline_point(fold_line.points, 0.5)
+                    outward = left_normal(tangent) * result.outward_sign
+                    label_point = middle - outward * 2.4 + shift
+                    if _inside(label_point, tile_rect, pad=1.0):
+                        angle = math.degrees(math.atan2(float(tangent[1]), float(tangent[0])))
+                        if angle > 90.0 or angle < -90.0:
+                            angle += 180.0
+                        lx, ly = float(label_point[0]), float(label_point[1])
+                        group.add(
+                            dwg.text(
+                                "fold",
+                                insert=(round(lx, 3), round(ly, 3)),
+                                text_anchor="middle",
+                                font_size="2.4",
+                                font_family="sans-serif",
+                                fill=sheet.fold_color,
+                                transform=f"rotate({angle:.2f} {lx:.2f} {ly:.2f})",
+                                class_="hem-fold-label",
+                            )
+                        )
         # notches
         if sheet.show_notches:
             notch_lists = [result.notches] + [hole.notches for hole in result.holes]

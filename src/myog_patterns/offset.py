@@ -273,45 +273,17 @@ def offset_curve(
     raise TypeError(f"Unsupported curve type: {type(curve).__name__}")
 
 
-def build_cut_polyline(
+def _assemble_offsets(
     edges: list[Curve],
     allowances: list[float],
-    stitch: np.ndarray,
+    offs: list[OffsetCurve],
+    side_sign: float,
     closed: bool,
-    *,
-    side: str = "left",
-    join_style: str = "miter",
-    miter_limit: float = 4.0,
-    tolerance: float = 0.02,
-    inward: bool = False,
-) -> tuple[np.ndarray, list[str]]:
-    """Offset every edge by its own allowance and join the results at vertices.
-
-    Join rules:
-      * smooth joint (tangent continuous): offsets are merged; differing
-        allowances produce a straight step between the two offset ends,
-      * sharp corner with equal allowances: miter (default, limited by
-        miter_limit) or round; bevel when the limit is exceeded,
-      * sharp corner with differing allowances: bevel (straight step).
-    """
-    warnings: list[str] = []
-    if closed:
-        base_sign = 1.0 if signed_area(stitch) > 0.0 else -1.0
-        side_sign = -base_sign if inward else base_sign
-    else:
-        side_sign = 1.0 if side == "left" else -1.0
-
-    offs = [
-        offset_curve(
-            curve,
-            allow,
-            side_sign,
-            tolerance,
-            join_style=join_style,
-            miter_limit=miter_limit,
-        )
-        for curve, allow in zip(edges, allowances)
-    ]
+    join_style: str,
+    miter_limit: float,
+    tolerance: float,
+) -> list[np.ndarray]:
+    """Join already-offset curves at corners using the piece join rules."""
     pts = [o.points.astype(float).copy() for o in offs]
     extras: dict[tuple[int, int], np.ndarray] = {}
     m = len(offs)
@@ -378,6 +350,51 @@ def build_cut_polyline(
             for p in extras[(i, j)]:
                 if not out or norm(p - out[-1]) > 1e-9:
                     out.append(p)
+    return out
+
+
+def build_cut_polyline(
+    edges: list[Curve],
+    allowances: list[float],
+    stitch: np.ndarray,
+    closed: bool,
+    *,
+    side: str = "left",
+    join_style: str = "miter",
+    miter_limit: float = 4.0,
+    tolerance: float = 0.02,
+    inward: bool = False,
+) -> tuple[np.ndarray, list[str]]:
+    """Offset every edge by its own allowance and join the results at vertices.
+
+    Join rules:
+      * smooth joint (tangent continuous): offsets are merged; differing
+        allowances produce a straight step between the two offset ends,
+      * sharp corner with equal allowances: miter (default, limited by
+        miter_limit) or round; bevel when the limit is exceeded,
+      * sharp corner with differing allowances: bevel (straight step).
+    """
+    warnings: list[str] = []
+    if closed:
+        base_sign = 1.0 if signed_area(stitch) > 0.0 else -1.0
+        side_sign = -base_sign if inward else base_sign
+    else:
+        side_sign = 1.0 if side == "left" else -1.0
+
+    offs = [
+        offset_curve(
+            curve,
+            allow,
+            side_sign,
+            tolerance,
+            join_style=join_style,
+            miter_limit=miter_limit,
+        )
+        for curve, allow in zip(edges, allowances)
+    ]
+    out = _assemble_offsets(
+        edges, allowances, offs, side_sign, closed, join_style, miter_limit, tolerance
+    )
     if closed:
         if len(out) > 1 and norm(out[-1] - out[0]) < 1e-7:
             out.pop()
@@ -387,3 +404,52 @@ def build_cut_polyline(
         if len(out) < 2:
             raise ValueError("cut line collapsed to fewer than 2 points; check the seam allowances")
     return np.array(out, dtype=float), warnings
+
+
+def offset_run(
+    edges: list[Curve],
+    allowance: float,
+    side_sign: float,
+    *,
+    closed: bool,
+    join_style: str = "miter",
+    miter_limit: float = 4.0,
+    tolerance: float = 0.02,
+) -> np.ndarray:
+    """Offset a contiguous run of edges by a constant distance and join corners."""
+    edge_list = list(edges)
+    if not edge_list:
+        raise ValueError("offset_run needs at least one edge")
+    a = float(allowance)
+    if not math.isfinite(a) or a <= 0.0:
+        raise ValueError("offset_run allowance must be positive")
+    offs = [
+        offset_curve(
+            curve,
+            a,
+            side_sign,
+            tolerance,
+            join_style=join_style,
+            miter_limit=miter_limit,
+        )
+        for curve in edge_list
+    ]
+    out = _assemble_offsets(
+        edge_list,
+        [a] * len(edge_list),
+        offs,
+        side_sign,
+        closed,
+        join_style,
+        miter_limit,
+        tolerance,
+    )
+    if closed:
+        if len(out) > 1 and norm(out[-1] - out[0]) < 1e-7:
+            out.pop()
+        if len(out) < 3:
+            raise ValueError("fold line collapsed to fewer than 3 points; check the fold widths")
+    else:
+        if len(out) < 2:
+            raise ValueError("fold line collapsed to fewer than 2 points; check the fold widths")
+    return np.array(out, dtype=float)

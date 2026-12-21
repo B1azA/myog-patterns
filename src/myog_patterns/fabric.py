@@ -297,6 +297,20 @@ class FabricLayout:
                     if dash:
                         attributes["stroke_dasharray"] = dash
                     group.add(dwg.polygon(pts, **attributes))
+            for fold_line in item.result.fold_lines:
+                pts = [(round(float(x), 3), round(float(y), 3)) for x, y in fold_line.points + shift]
+                shape = dwg.polygon if fold_line.closed else dwg.polyline
+                group.add(
+                    shape(
+                        pts,
+                        fill="none",
+                        stroke="#1565c0",
+                        stroke_width=0.35,
+                        stroke_dasharray="2,1.6",
+                        stroke_linejoin="round",
+                        class_="hem-fold",
+                    )
+                )
             center_x = 0.5 * float(item.low[0] + item.high[0]) + margin_mm
             center_y = 0.5 * float(item.low[1] + item.high[1]) + margin_mm
             group.add(

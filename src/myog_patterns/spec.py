@@ -360,7 +360,18 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
         conn = _mapping(raw, cpath, what="connection")
         _check_keys(
             conn,
-            {"type", "to", "params", "allowance", "corner_radius", "corner_allowance", "notches", "fold", "label"},
+            {
+                "type",
+                "to",
+                "params",
+                "allowance",
+                "corner_radius",
+                "corner_allowance",
+                "notches",
+                "fold",
+                "folds",
+                "label",
+            },
             cpath,
         )
         kind = conn.get("type")
@@ -374,6 +385,18 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
         corner_radius = _optional_number(conn, "corner_radius", cpath, positive=True)
         corner_allowance = _optional_number(conn, "corner_allowance", cpath, nonnegative=True)
         fold = _bool(conn.get("fold", False), f"{cpath}.fold", name="fold")
+        folds_raw = conn.get("folds")
+        folds: list[float] = []
+        if folds_raw is not None:
+            for fold_index, item in enumerate(_list(folds_raw, f"{cpath}.folds", what="folds")):
+                folds.append(
+                    _number(
+                        item,
+                        f"{cpath}.folds[{fold_index}]",
+                        name="fold width",
+                        positive=True,
+                    )
+                )
         label = _optional_text(conn.get("label"), f"{cpath}.label", name="label")
         notches = _parse_notches(conn.get("notches"), f"{cpath}.notches")
         params_raw = conn.get("params", {})
@@ -390,7 +413,7 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
                     cpath,
                 )
             try:
-                piece.close(allowance=allowance, notches=notches, fold=fold, label=label)
+                piece.close(allowance=allowance, notches=notches, fold=fold, folds=folds, label=label)
             except ValueError as exc:
                 _fail(str(exc), cpath)
             continue
@@ -418,6 +441,7 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
                 corner_allowance=corner_allowance,
                 notches=notches,
                 fold=fold,
+                folds=folds,
                 label=label,
             )
             try:
@@ -453,6 +477,7 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
             corner_allowance=corner_allowance,
             notches=notches,
             fold=fold,
+            folds=folds,
             label=label,
         )
         try:
@@ -776,6 +801,7 @@ def piece_to_spec(piece: Piece) -> dict[str, Any]:
                 "corner_allowance": corner_allowance,
                 "notches": notches,
                 "fold": bool(step.fold),
+                "folds": [float(width) for width in step.folds],
                 "label": step.label,
             }
         )

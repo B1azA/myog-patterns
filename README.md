@@ -42,6 +42,12 @@ sheet.save("pattern.svg")
   automatic radius solving, tangent-continuous biarcs, multi-point curves and
   radius-controlled circular arcs
   and per-edge seam allowances.
+- **Hem fold lines**: pass `folds=[1, 1]` (or any sequence of widths measured
+  from the cut edge inward) to a connection to mark a folded hem. The cut
+  allowance automatically equals the sum of the folds and each internal crease
+  is built as a `FoldLine` offset parallel to the stitch line (following corners,
+  fillets and curves) and rendered as a dotted `fold` line on sheets, tiled
+  pages, fabric previews and the `FOLD_LINE` DXF layer.
 - **Rounded corners** by radius only: `corner_radius` / `corner_allowance` on a
   connection (or on `start`), including concave (reflex) corners and corners
   involving curves (line-curve and curve-curve: parabola, catenary, arc, biarc).
@@ -99,8 +105,8 @@ sheet.save("pattern.svg")
   dimensions without files or PDF dependencies. PDFs are rendered from
   in-memory SVG strings (no temporary files).
 - **DXF export**: `Sheet.to_dxf(...)` / `Sheet.save_dxf(path)` / `export_dxf(...)`
-  writes an ASCII DXF R12 with layers CUT, STITCH, NOTCH, FOLD, DART and LABEL,
-  in project units with CAD y-up coordinates.
+  writes an ASCII DXF R12 with layers CUT, STITCH, NOTCH, FOLD, FOLD_LINE, DART
+  and LABEL, in project units with CAD y-up coordinates.
 - **Fabric layout**: `layout_fabric(pieces, fabric_width, spacing=...,
   allow_rotation=True, lock_grainline=True, use_quantity=True)` places pieces
   in a strip of the given width (simple shelf packing, optional 90 degree

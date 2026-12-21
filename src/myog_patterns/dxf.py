@@ -15,6 +15,7 @@ _LAYERS = (
     ("STITCH", 1),
     ("NOTCH", 5),
     ("FOLD", 5),
+    ("FOLD_LINE", 5),
     ("DART", 6),
     ("LABEL", 3),
 )
@@ -166,6 +167,8 @@ def sheet_to_dxf(
         for edge in result.edges:
             if edge.fold:
                 add_polyline("FOLD", edge.points, False)
+        for fold_line in result.fold_lines:
+            add_polyline("FOLD_LINE", fold_line.points, fold_line.closed)
         if sheet.show_notches:
             notch_lists = [result.notches] + [hole.notches for hole in result.holes]
             for notches in notch_lists:

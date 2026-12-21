@@ -38,7 +38,7 @@ from .geometry import (
     unit,
     wrap_angle,
 )
-from .offset import build_cut_polyline
+from .offset import build_cut_polyline, offset_run
 from .units import format_area, format_length, to_mm, unit_factor
 
 JoinStyle = Literal["miter", "bevel", "round"]
@@ -199,6 +199,29 @@ class Dart:
 
 
 @dataclass
+class FoldLine:
+    """An internal hem fold line parallel to an edge or run of edges.
+
+    Distances are measured from the stitch line outwards, and the line's
+    ``points`` live in piece coordinates (mm).
+    """
+
+    distance: float
+    points: np.ndarray
+    closed: bool = False
+    edge: int = 0
+    edge_letter: str = ""
+
+    @property
+    def length(self) -> float:
+        return float(np.sum(np.linalg.norm(np.diff(self.points, axis=0), axis=1))) if len(self.points) > 1 else 0.0
+
+    def describe(self) -> str:
+        where = self.edge_letter or edge_letter(self.edge)
+        return f"fold line {where} at {format_length(self.distance, 1)} from stitch"
+
+
+@dataclass
 class _CornerSpec:
     radius: float
     allowance: float | None = None
@@ -214,6 +237,7 @@ class _Step:
     label: str | None
     notches: list[Notch]
     fold: bool
+    folds: tuple[float, ...] = ()
     via: tuple[np.ndarray, ...] = ()
 
 
@@ -231,6 +255,7 @@ class EdgeInfo:
     start_tangent: np.ndarray | None = None
     end_tangent: np.ndarray | None = None
     fold: bool = False
+    folds: tuple[float, ...] = ()
 
     @property
     def name(self) -> str:
@@ -255,6 +280,8 @@ class EdgeInfo:
             parts.append(f"sag={format_length(self.info['sag'], None)}")
         if self.fold:
             parts.append("fold")
+        if self.folds:
+            parts.append("folds " + "+".join(format_length(width, None) for width in self.folds))
         return ", ".join(parts)
 
 
@@ -314,6 +341,7 @@ class BuildResult:
     holes: list["BuildResult"] = field(default_factory=list)
     darts: list[Dart] = field(default_factory=list)
     annotations: list[Annotation] = field(default_factory=list)
+    fold_lines: list[FoldLine] = field(default_factory=list)
 
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
@@ -584,6 +612,7 @@ class BuildResult:
             holes=_copy.deepcopy(self.holes),
             darts=_copy.deepcopy(self.darts),
             annotations=_copy.deepcopy(self.annotations),
+            fold_lines=_copy.deepcopy(self.fold_lines),
         )
         values.update(overrides)
         return BuildResult(**values)
@@ -619,6 +648,7 @@ class BuildResult:
                     start_tangent=tv(edge.start_tangent),
                     end_tangent=tv(edge.end_tangent),
                     fold=edge.fold,
+                    folds=edge.folds,
                 )
             )
         new_joints = [
@@ -648,6 +678,16 @@ class BuildResult:
                     edge_letter=notch.edge_letter,
                 )
             )
+        new_fold_lines = [
+            FoldLine(
+                distance=line.distance,
+                points=tp(line.points),
+                closed=line.closed,
+                edge=line.edge,
+                edge_letter=line.edge_letter,
+            )
+            for line in self.fold_lines
+        ]
         new_holes = [hole._transformed(point_fn, linear, name=hole.name) for hole in self.holes]
         new_darts = [
             Dart(
@@ -694,6 +734,7 @@ class BuildResult:
             holes=new_holes,
             darts=new_darts,
             annotations=new_annotations,
+            fold_lines=new_fold_lines,
         )
 
     def translated(self, dx: float, dy: float) -> "BuildResult":
@@ -784,6 +825,7 @@ class BuildResult:
                 start_tangent=edge.start_tangent.copy(),
                 end_tangent=edge.end_tangent.copy(),
                 fold=edge.fold,
+                folds=edge.folds,
             )
             for i, edge in enumerate(half_edges)
         ]
@@ -803,6 +845,7 @@ class BuildResult:
                     start_tangent=-edge.end_tangent,
                     end_tangent=-edge.start_tangent,
                     fold=edge.fold,
+                    folds=edge.folds,
                 )
             )
         full_edges = first_half + second_half
@@ -921,6 +964,7 @@ class BuildResult:
             notches=notches,
             darts=darts,
             warnings=list(self.warnings),
+            fold_lines=_copy.deepcopy(self.fold_lines) + _copy.deepcopy(other.fold_lines),
         )
 
     # -------------------------------------------------------------- report
@@ -960,6 +1004,8 @@ class BuildResult:
                 lines.append(f"    {notch.describe()}")
         for dart in self.darts:
             lines.append(f"  {dart.describe()}")
+        for fold_line in self.fold_lines:
+            lines.append(f"  {fold_line.describe()}")
         non_smooth = [joint for joint in self.joints if not joint.smooth]
         if non_smooth:
             described = ", ".join(
@@ -1034,6 +1080,134 @@ def _normalize_grainline(value) -> str | None:
     if text in ("horizontal", "h"):
         return "horizontal"
     raise ValueError("grainline must be 'vertical', 'horizontal' or None")
+
+
+def _normalize_folds(value) -> tuple[float, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        items = [value]
+    else:
+        try:
+            items = list(value)
+        except TypeError:
+            raise ValueError("folds must be a sequence of positive fold widths") from None
+    widths: list[float] = []
+    for index, item in enumerate(items):
+        if isinstance(item, bool):
+            raise ValueError(f"fold width at index {index} must be a finite positive length, got {item!r}")
+        try:
+            number = to_mm(float(item))
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"fold width at index {index} must be a finite positive length, got {item!r}"
+            ) from None
+        if not math.isfinite(number) or number <= 0.0:
+            raise ValueError(f"fold width at index {index} must be a finite positive length, got {item!r}")
+        widths.append(number)
+    return tuple(widths)
+
+
+def _fold_line_distances(folds: tuple[float, ...]) -> list[float]:
+    """Distance from the stitch line for each internal fold crease."""
+    if len(folds) < 2:
+        return []
+    return [float(sum(folds[index:])) for index in range(1, len(folds))]
+
+
+def _contiguous_edge_runs(indices: set[int], count: int, closed: bool) -> list[list[int]]:
+    if not indices:
+        return []
+    if closed:
+        if len(indices) == count:
+            return [list(range(count))]
+        starts = [index for index in sorted(indices) if (index - 1) % count not in indices]
+        runs: list[list[int]] = []
+        visited: set[int] = set()
+        for start in starts:
+            run: list[int] = []
+            index = start
+            while index in indices and index not in visited:
+                run.append(index)
+                visited.add(index)
+                index = (index + 1) % count
+            if run:
+                runs.append(run)
+        for start in sorted(indices):
+            if start in visited:
+                continue
+            run = []
+            index = start
+            while index in indices and index not in visited:
+                run.append(index)
+                visited.add(index)
+                index = (index + 1) % count
+            if run:
+                runs.append(run)
+        return runs
+    runs = []
+    current: list[int] = []
+    for index in range(count):
+        if index in indices:
+            current.append(index)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _build_fold_lines(
+    edges: list[Curve],
+    edge_folds: list[tuple[float, ...]],
+    outward_sign: float,
+    closed: bool,
+    join_style: str,
+    miter_limit: float,
+    tolerance: float,
+) -> list[FoldLine]:
+    count = len(edges)
+    layers: dict[float, dict[int, float]] = {}
+    for index, folds in enumerate(edge_folds):
+        for distance in _fold_line_distances(folds):
+            key = round(float(distance), 6)
+            layers.setdefault(key, {})[index] = float(distance)
+    if not layers:
+        return []
+    lines: list[FoldLine] = []
+    for key in sorted(layers.keys(), reverse=True):
+        layer = layers[key]
+        runs = _contiguous_edge_runs(set(layer.keys()), count, closed)
+        for run_indices in runs:
+            closed_run = bool(closed and len(run_indices) == count)
+            distance = layer[run_indices[0]]
+            run_edges = [edges[index] for index in run_indices]
+            try:
+                points = offset_run(
+                    run_edges,
+                    distance,
+                    outward_sign,
+                    closed=closed_run,
+                    join_style=join_style,
+                    miter_limit=miter_limit,
+                    tolerance=tolerance,
+                )
+            except ValueError as exc:
+                letter = edge_letter(run_indices[0])
+                raise ValueError(
+                    f"fold line on edge {letter} at {format_length(distance, 2)} from stitch: {exc}"
+                ) from exc
+            lines.append(
+                FoldLine(
+                    distance=distance,
+                    points=points,
+                    closed=closed_run,
+                    edge=run_indices[0],
+                    edge_letter=edge_letter(run_indices[0]),
+                )
+            )
+    return lines
 
 
 class Piece:
@@ -1207,9 +1381,10 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
-        return self._add("line", point, {}, allowance, corner_radius, corner_allowance, label, notches, fold)
+        return self._add("line", point, {}, allowance, corner_radius, corner_allowance, label, notches, fold, folds)
 
     def parabola_to(
         self,
@@ -1221,13 +1396,14 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         sag_value = to_mm(float(sag))
         if not math.isfinite(sag_value):
             raise ValueError("sag must be a finite length")
         return self._add(
-            "parabola", point, {"sag": sag_value}, allowance, corner_radius, corner_allowance, label, notches, fold
+            "parabola", point, {"sag": sag_value}, allowance, corner_radius, corner_allowance, label, notches, fold, folds
         )
 
     def catenary_to(
@@ -1240,13 +1416,14 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         sag_value = to_mm(float(sag))
         if not math.isfinite(sag_value):
             raise ValueError("sag must be a finite length")
         return self._add(
-            "catenary", point, {"sag": sag_value}, allowance, corner_radius, corner_allowance, label, notches, fold
+            "catenary", point, {"sag": sag_value}, allowance, corner_radius, corner_allowance, label, notches, fold, folds
         )
 
     def tangent_arc_to(
@@ -1258,10 +1435,11 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         return self._add(
-            "tangent_arc", point, {}, allowance, corner_radius, corner_allowance, label, notches, fold
+            "tangent_arc", point, {}, allowance, corner_radius, corner_allowance, label, notches, fold, folds
         )
 
     def biarc_to(
@@ -1274,13 +1452,14 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         split_value = float(split)
         if not (0.0 < split_value < 1.0):
             raise ValueError("split must be strictly between 0 and 1")
         return self._add(
-            "biarc", point, {"split": split_value}, allowance, corner_radius, corner_allowance, label, notches, fold
+            "biarc", point, {"split": split_value}, allowance, corner_radius, corner_allowance, label, notches, fold, folds
         )
 
     def arc_to(
@@ -1295,6 +1474,7 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         """Add a circular arc with optional radius (auto = half the chord length)."""
@@ -1319,6 +1499,7 @@ class Piece:
             label,
             notches,
             fold,
+            folds,
         )
 
     def polyline_to(
@@ -1331,6 +1512,7 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         """Add a multi-segment straight edge through all points, optionally rounding internal bends."""
@@ -1353,6 +1535,7 @@ class Piece:
             label,
             notches,
             fold,
+            folds,
             target_is_mm=True,
             via=targets[:-1],
         )
@@ -1367,6 +1550,7 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         """Add a smooth Catmull-Rom spline through all points."""
@@ -1389,6 +1573,7 @@ class Piece:
             label,
             notches,
             fold,
+            folds,
             target_is_mm=True,
             via=targets[:-1],
         )
@@ -1403,6 +1588,7 @@ class Piece:
         corner_allowance=None,
         notches=None,
         fold: bool = False,
+        folds=None,
         label: str | None = None,
     ) -> "Piece":
         """Add a circular arc passing through start -> middle -> end."""
@@ -1418,11 +1604,20 @@ class Piece:
             label,
             notches,
             fold,
+            folds,
             target_is_mm=True,
             via=[mid_point],
         )
 
-    def close(self, *, allowance=0.0, notches=None, fold: bool = False, label: str | None = None) -> "Piece":
+    def close(
+        self,
+        *,
+        allowance=0.0,
+        notches=None,
+        fold: bool = False,
+        folds=None,
+        label: str | None = None,
+    ) -> "Piece":
         if self._start is None:
             raise ValueError("Call start() before close()")
         if self._closed:
@@ -1430,7 +1625,7 @@ class Piece:
         if not self._steps:
             raise ValueError("Add at least one connection before close()")
         return self._add(
-            "line", self._start.copy(), {}, allowance, None, None, label, notches, fold, target_is_mm=True
+            "line", self._start.copy(), {}, allowance, None, None, label, notches, fold, folds, target_is_mm=True
         )
 
     def _add(
@@ -1444,6 +1639,7 @@ class Piece:
         label,
         notches,
         fold,
+        folds=None,
         *,
         target_is_mm: bool = False,
         via=None,
@@ -1455,6 +1651,16 @@ class Piece:
         target = np.asarray(point, dtype=float).copy() if target_is_mm else _input_point(point)
         via_points = [np.asarray(item, dtype=float).copy() for item in (via or [])]
         allowance_value = _check_allowance(to_mm(allowance))
+        folds_value = _normalize_folds(folds)
+        if folds_value:
+            total_folds = float(sum(folds_value))
+            if allowance_value <= 1e-12:
+                allowance_value = total_folds
+            elif abs(allowance_value - total_folds) > 1e-6:
+                raise ValueError(
+                    "allowance must equal the sum of fold widths "
+                    f"({format_length(total_folds, None)}); got {format_length(allowance_value, None)}"
+                )
         corner = _check_corner(corner_radius, corner_allowance)
         notch_list = _normalize_notches(notches)
         fold_flag = bool(fold)
@@ -1484,6 +1690,7 @@ class Piece:
                     label=label,
                     notches=notch_list,
                     fold=fold_flag,
+                    folds=folds_value,
                     via=tuple(via_points),
                 )
             )
@@ -1499,6 +1706,7 @@ class Piece:
                     label=label,
                     notches=notch_list,
                     fold=fold_flag,
+                    folds=folds_value,
                     via=tuple(via_points),
                 )
             )
@@ -1745,6 +1953,7 @@ class Piece:
         final_allowances: list[float] = []
         final_labels: list[str | None] = []
         final_folds: list[bool] = []
+        final_hem_folds: list[tuple[float, ...]] = []
         final_notch_specs: list[list[Notch]] = []
         for i in range(n_edges):
             curve = raw[i]
@@ -1752,6 +1961,12 @@ class Piece:
                 allowance_override_value if allowance_override_value is not None else steps[i].allowance
             )
             label = steps[i].label
+            incoming_folds = steps[i].folds
+            if allowance_override_value is not None:
+                edge_folds = incoming_folds
+            else:
+                edge_folds = incoming_folds
+            kept = False
             if trims_start[i] > 1e-12 or trims_end[i] > 1e-12:
                 trimmed = trim_curve(curve, trims_start[i], trims_end[i], self.tolerance)
                 if trimmed is not None:
@@ -1759,7 +1974,9 @@ class Piece:
                     final_allowances.append(allowance)
                     final_labels.append(label)
                     final_folds.append(steps[i].fold)
+                    final_hem_folds.append(edge_folds)
                     final_notch_specs.append(steps[i].notches)
+                    kept = True
                 elif steps[i].notches:
                     warnings.append(
                         f"edge e{i} was consumed by corner rounding; its notches were dropped"
@@ -1769,7 +1986,9 @@ class Piece:
                 final_allowances.append(allowance)
                 final_labels.append(label)
                 final_folds.append(steps[i].fold)
+                final_hem_folds.append(edge_folds)
                 final_notch_specs.append(steps[i].notches)
+                kept = True
             end_vertex = (i + 1) % n_edges if closed else i + 1
             if end_vertex in fillets:
                 arc, arc_allowance = fillets[end_vertex]
@@ -1777,6 +1996,10 @@ class Piece:
                 final_allowances.append(arc_allowance)
                 final_labels.append(None)
                 final_folds.append(False)
+                arc_folds: tuple[float, ...] = ()
+                if kept and incoming_folds and abs(arc_allowance - float(sum(incoming_folds))) <= 1e-6:
+                    arc_folds = incoming_folds
+                final_hem_folds.append(arc_folds)
                 final_notch_specs.append([])
 
         m = len(final_edges)
@@ -1869,6 +2092,24 @@ class Piece:
         if closed and has_self_intersection(cut, closed=True):
             warnings.append("cut line self-intersects; check seam allowances at concave corners")
 
+        for index, folds in enumerate(final_hem_folds):
+            if folds:
+                expected = float(sum(folds))
+                if abs(final_allowances[index] - expected) > 1e-5:
+                    raise ValueError(
+                        f"e{index}: allowance ({format_length(final_allowances[index], None)}) must equal "
+                        f"the sum of fold widths ({format_length(expected, None)})"
+                    )
+        fold_lines = _build_fold_lines(
+            final_edges,
+            final_hem_folds,
+            outward_sign,
+            closed,
+            join_style_value,
+            miter_limit_value,
+            self.tolerance,
+        )
+
         edge_infos = [
             EdgeInfo(
                 index=i,
@@ -1883,6 +2124,7 @@ class Piece:
                 start_tangent=curve.start_tangent(),
                 end_tangent=curve.end_tangent(),
                 fold=final_folds[i],
+                folds=final_hem_folds[i],
             )
             for i, curve in enumerate(final_edges)
         ]
@@ -1941,6 +2183,7 @@ class Piece:
             note=self.note,
             grainline=self.grainline,
             holes=hole_results,
+            fold_lines=fold_lines,
         )
 
     def mirror_join(self, axis: str = "x", at: float = 0.0) -> BuildResult:

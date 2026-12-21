@@ -26,6 +26,13 @@ piece = (
 - `sag` sign: **positive sag bulges to the visual left of the travel direction**
   (outward on a clockwise closed outline), negative sag bulges to the right.
 - `allowance` is a non-negative number of millimetres (default `0`).
+- `folds=[...]` marks a folded hem on that edge: values are fold widths measured
+  from the cut edge inward. The allowance becomes their sum (omit `allowance` or
+  pass the same total) and internal creases are drawn as dotted fold lines
+  (`BuildResult.fold_lines`). For example a double-fold 1 cm hem is
+  `folds=[1, 1]` (2 cm cut allowance with one internal fold line 1 cm from the
+  stitch line); a single fold `folds=[1]` has no internal line because its fold
+  coincides with the hem edge.
 - Every connection also accepts `notches=[...]`, `fold=True` and `label="..."`:
   see [Notches](notches.md) and [Metadata](metadata.md).
 
