@@ -266,3 +266,7 @@ docs/           # MkDocs documentation
   editor level. `FabricLayout.from_placements()` does not reject overlapping
   placements.
 - PDF export requires the optional `pdf` extra.
+
+## License
+
+Released under the [MIT License](LICENSE).
