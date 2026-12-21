@@ -284,18 +284,25 @@ def _parse_notches(value: Any, path: str) -> list[Notch]:
 
 def _parse_settings(data: Mapping, path: str) -> dict[str, Any]:
     settings = _mapping(data, path, what="settings")
-    _check_keys(settings, {"join_style", "miter_limit", "tolerance", "offset_side"}, path)
+    _check_keys(
+        settings,
+        {"join_style", "miter_limit", "tolerance", "offset_side", "miter_unequal_allowances"},
+        path,
+    )
     join_style = settings.get("join_style", "miter")
     if join_style not in ("miter", "bevel", "round"):
         _fail("join_style must be 'miter', 'bevel' or 'round'", f"{path}.join_style")
     offset_side = settings.get("offset_side", "left")
     if offset_side not in ("left", "right"):
         _fail("offset_side must be 'left' or 'right'", f"{path}.offset_side")
+    miter_unequal = settings.get("miter_unequal_allowances", False)
+    _bool(miter_unequal, f"{path}.miter_unequal_allowances", name="miter_unequal_allowances")
     return {
         "join_style": join_style,
         "miter_limit": _optional_number(settings, "miter_limit", path, positive=True) or 4.0,
         "tolerance": _optional_number(settings, "tolerance", path, positive=True) or 0.02,
         "offset_side": offset_side,
+        "miter_unequal_allowances": miter_unequal,
     }
 
 
@@ -335,6 +342,7 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
             miter_limit=settings["miter_limit"],
             tolerance=settings["tolerance"],
             offset_side=settings["offset_side"],
+            miter_unequal_allowances=settings["miter_unequal_allowances"],
             qty=metadata["qty"],
             quantity=metadata["quantity"],
             on_fold=metadata["on_fold"],
@@ -930,6 +938,7 @@ def piece_to_spec(piece: Piece) -> dict[str, Any]:
             "miter_limit": float(piece.miter_limit),
             "tolerance": float(piece.tolerance),
             "offset_side": piece.offset_side,
+            "miter_unequal_allowances": bool(piece.miter_unequal_allowances),
         },
         "metadata": {
             "qty": piece.qty,

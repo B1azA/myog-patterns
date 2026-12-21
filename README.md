@@ -60,6 +60,9 @@ sheet.save("pattern.svg")
   involving curves (line-curve and curve-curve: parabola, catenary, arc, biarc).
 - **Cut line** offset with miter / bevel / round joins, miter limit, steps
   between different allowances and outward offset independent of point order.
+  Set `Piece(..., miter_unequal_allowances=True)` to extend adjacent offset
+  lines to their intersection (miter) even when their allowances differ – useful
+  when a wide folded hem meets a narrow seam allowance at a corner.
 - **Holes and windows**: `Piece.add_hole(contour, allowance=..., label=...)`
   with a closed `Piece` or a point polygon; the hole cut line is offset inward.
 - **Darts**: `result.add_dart(edge=..., at/distance=..., width=..., depth/apex=...)`

@@ -209,3 +209,11 @@ Soft issues are reported in `result.warnings` and shown by `result.summary()`:
 degrees and a `smooth` flag (kink below 0.05 deg). `result.summary()` lists
 non-smooth joints, so an intentional sharp corner is easy to distinguish from
 an accidental one.
+
+### Unequal allowances at a corner
+
+When two adjacent edges have different allowances, the default `build_cut_polyline`
+joins their offset ends with a straight bevel step. Create the piece with
+`Piece(name, miter_unequal_allowances=True)` to instead extend both offset lines
+to their intersection (a miter join, still limited by `miter_limit`). Fold-line
+offsets are unchanged because they use one constant distance per run.

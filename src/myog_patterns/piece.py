@@ -385,6 +385,7 @@ class BuildResult:
     annotations: list[Annotation] = field(default_factory=list)
     fold_lines: list[FoldLine] = field(default_factory=list)
     internal_seams: list[InternalSeam] = field(default_factory=list)
+    miter_unequal_allowances: bool = False
 
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
@@ -706,6 +707,7 @@ class BuildResult:
             annotations=_copy.deepcopy(self.annotations),
             fold_lines=_copy.deepcopy(self.fold_lines),
             internal_seams=_copy.deepcopy(self.internal_seams),
+            miter_unequal_allowances=self.miter_unequal_allowances,
         )
         values.update(overrides)
         return BuildResult(**values)
@@ -1463,6 +1465,7 @@ class Piece:
         miter_limit: float = 4.0,
         tolerance: float = 0.02,
         offset_side: Side = "left",
+        miter_unequal_allowances: bool = False,
         qty=None,
         quantity: int | None = None,
         on_fold: bool = False,
@@ -1486,6 +1489,7 @@ class Piece:
         self.miter_limit = float(miter_limit)
         self.tolerance = float(tolerance)
         self.offset_side = offset_side
+        self.miter_unequal_allowances = bool(miter_unequal_allowances)
         self.qty = _normalize_qty(qty)
         if quantity is None:
             self.quantity = qty if isinstance(qty, int) and not isinstance(qty, bool) else 1
@@ -1581,6 +1585,7 @@ class Piece:
                 join_style=join_style or self.join_style,
                 miter_limit=miter_limit_value if miter_limit_value is not None else self.miter_limit,
                 tolerance=self.tolerance,
+                miter_unequal_allowances=self.miter_unequal_allowances,
             )
             raw_allowance = float(allowance) if allowance is not None else 0.0
             contour_piece.start(unit_points[0])
@@ -2405,6 +2410,7 @@ class Piece:
             miter_limit=miter_limit_value,
             tolerance=self.tolerance,
             inward=inward,
+            miter_unequal=self.miter_unequal_allowances,
         )
         warnings.extend(cut_warnings)
         if closed and has_self_intersection(cut, closed=True):
@@ -2504,6 +2510,7 @@ class Piece:
             holes=hole_results,
             fold_lines=fold_lines,
             internal_seams=internal_seams,
+            miter_unequal_allowances=self.miter_unequal_allowances,
         )
 
     def mirror_join(self, axis: str = "x", at: float = 0.0) -> BuildResult:

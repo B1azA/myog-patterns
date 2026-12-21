@@ -282,6 +282,7 @@ def _assemble_offsets(
     join_style: str,
     miter_limit: float,
     tolerance: float,
+    miter_unequal: bool = False,
 ) -> list[np.ndarray]:
     """Join already-offset curves at corners using the piece join rules."""
     pts = [o.points.astype(float).copy() for o in offs]
@@ -306,8 +307,9 @@ def _assemble_offsets(
         if norm(point_b - point_a) < 1e-9 and abs(allow_i - allow_j) < 1e-9:
             return
         same_allowance = abs(allow_i - allow_j) <= 1e-9
-        if same_allowance and join_style in ("miter", "round") and max(allow_i, allow_j) > 1e-9:
-            if join_style == "round" and side_sign * sin_turn > 1e-9:
+        can_miter = same_allowance or miter_unequal
+        if can_miter and join_style in ("miter", "round") and max(allow_i, allow_j) > 1e-9:
+            if same_allowance and join_style == "round" and side_sign * sin_turn > 1e-9:
                 corner = edges[i].end_point
                 va = point_a - corner
                 vb = point_b - corner
@@ -364,6 +366,7 @@ def build_cut_polyline(
     miter_limit: float = 4.0,
     tolerance: float = 0.02,
     inward: bool = False,
+    miter_unequal: bool = False,
 ) -> tuple[np.ndarray, list[str]]:
     """Offset every edge by its own allowance and join the results at vertices.
 
@@ -393,7 +396,15 @@ def build_cut_polyline(
         for curve, allow in zip(edges, allowances)
     ]
     out = _assemble_offsets(
-        edges, allowances, offs, side_sign, closed, join_style, miter_limit, tolerance
+        edges,
+        allowances,
+        offs,
+        side_sign,
+        closed,
+        join_style,
+        miter_limit,
+        tolerance,
+        miter_unequal=miter_unequal,
     )
     if closed:
         if len(out) > 1 and norm(out[-1] - out[0]) < 1e-7:
