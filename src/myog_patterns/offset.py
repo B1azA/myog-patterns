@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, SampledCurve
+from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, PolylineCurve, SampledCurve
 from .geometry import (
     cross,
     dot,
@@ -28,15 +28,98 @@ class OffsetCurve:
     length: float
 
 
-def offset_curve(curve: Curve, allowance: float, side_sign: float, tol: float) -> OffsetCurve:
+def _offset_polyline(
+    curve: PolylineCurve,
+    allowance: float,
+    side_sign: float,
+    join_style: str,
+    miter_limit: float,
+) -> OffsetCurve:
+    """Offset a sharp polyline edge, joining internal corners by the piece join style."""
+    pts = curve.points
+    dirs = curve._dirs
+    n_segments = len(dirs)
+    if allowance <= 1e-12:
+        return OffsetCurve(pts.copy(), curve.start_tangent(), curve.end_tangent(), curve.length)
+    normals = np.column_stack([dirs[:, 1], -dirs[:, 0]]) * side_sign
+    starts = [pts[i] + normals[i] * allowance for i in range(n_segments)]
+    ends = [pts[i + 1] + normals[i] * allowance for i in range(n_segments)]
+    extras: dict[int, list[np.ndarray]] = {}
+    for i in range(n_segments - 1):
+        vertex = pts[i + 1]
+        point_a = ends[i]
+        point_b = starts[i + 1]
+        tangent_a = dirs[i]
+        tangent_b = dirs[i + 1]
+        sin_turn = float(cross(tangent_a, tangent_b))
+        cos_turn = float(dot(tangent_a, tangent_b))
+        turn = math.atan2(abs(sin_turn), cos_turn)
+        if turn < 1e-4:
+            starts[i + 1] = point_a
+            ends[i] = point_a
+            continue
+        if join_style == "round" and side_sign * sin_turn > 1e-9:
+            va = point_a - vertex
+            vb = point_b - vertex
+            if abs(norm(va) - allowance) < 1e-6 and abs(norm(vb) - allowance) < 1e-6:
+                ang_a = math.atan2(va[1], va[0])
+                ang_b = math.atan2(vb[1], vb[0])
+                delta = wrap_angle(ang_b - ang_a)
+                if abs(delta) > 1e-9:
+                    step = math.sqrt(8.0 * 0.02 / max(allowance, 1e-6))
+                    count = max(2, int(math.ceil(abs(delta) / max(step, 1e-6))))
+                    angs = ang_a + np.linspace(0.0, delta, count + 1)
+                    arc_pts = vertex[None, :] + allowance * np.column_stack([np.cos(angs), np.sin(angs)])
+                    extras[i] = list(arc_pts[1:-1])
+                    continue
+        if join_style in ("miter", "round"):
+            denom = float(cross(tangent_a, tangent_b))
+            if abs(denom) > 1e-9:
+                s = float(cross(point_b - point_a, tangent_b) / denom)
+                x = point_a + s * tangent_a
+                limit = miter_limit * allowance
+                if norm(x - point_a) <= limit + 1e-9 and norm(x - point_b) <= limit + 1e-9:
+                    ends[i] = x
+                    starts[i + 1] = x
+    out: list[np.ndarray] = []
+    for i in range(n_segments):
+        segment_points = [starts[i], ends[i]]
+        for point in segment_points:
+            if not out or norm(point - out[-1]) > 1e-9:
+                out.append(point)
+        if i in extras:
+            for point in extras[i]:
+                if not out or norm(point - out[-1]) > 1e-9:
+                    out.append(point)
+    if len(out) < 2:
+        raise ValueError("polyline offset collapsed to fewer than two points")
+    result = np.asarray(out, dtype=float)
+    length = float(np.sum(np.linalg.norm(np.diff(result, axis=0), axis=1)))
+    return OffsetCurve(result, curve.start_tangent(), curve.end_tangent(), length)
+
+
+def offset_curve(
+    curve: Curve,
+    allowance: float,
+    side_sign: float,
+    tol: float,
+    *,
+    join_style: str = "miter",
+    miter_limit: float = 4.0,
+) -> OffsetCurve:
     """Offset a single edge by `allowance` along side_sign * left_normal(travel)."""
     a = float(allowance)
     if isinstance(curve, Line):
         normal = left_normal(curve._dir) * side_sign
         pts = np.array([curve.p0 + normal * a, curve.p1 + normal * a])
         return OffsetCurve(pts, curve._dir.copy(), curve._dir.copy(), curve.length)
+    if isinstance(curve, PolylineCurve):
+        return _offset_polyline(curve, a, side_sign, join_style, miter_limit)
     if isinstance(curve, Biarc):
-        parts = [offset_curve(c, a, side_sign, tol) for c in curve.components]
+        parts = [
+            offset_curve(c, a, side_sign, tol, join_style=join_style, miter_limit=miter_limit)
+            for c in curve.components
+        ]
         chunks = [parts[0].points] + [p.points[1:] for p in parts[1:]]
         return OffsetCurve(
             np.vstack(chunks),
@@ -97,7 +180,17 @@ def build_cut_polyline(
     else:
         side_sign = 1.0 if side == "left" else -1.0
 
-    offs = [offset_curve(curve, allow, side_sign, tolerance) for curve, allow in zip(edges, allowances)]
+    offs = [
+        offset_curve(
+            curve,
+            allow,
+            side_sign,
+            tolerance,
+            join_style=join_style,
+            miter_limit=miter_limit,
+        )
+        for curve, allow in zip(edges, allowances)
+    ]
     pts = [o.points.astype(float).copy() for o in offs]
     extras: dict[tuple[int, int], np.ndarray] = {}
     m = len(offs)

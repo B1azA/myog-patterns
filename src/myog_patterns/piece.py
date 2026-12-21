@@ -16,8 +16,13 @@ from .curves import (
     Curve,
     Line,
     Parabola,
+    PolylineCurve,
     SampledCurve,
     TangentArc,
+    arc_from_chord,
+    arc_through_points,
+    rounded_polyline_curve,
+    spline_curve,
     trim_curve,
 )
 from .fillets import fit_curve_fillet
@@ -209,6 +214,7 @@ class _Step:
     label: str | None
     notches: list[Notch]
     fold: bool
+    via: tuple[np.ndarray, ...] = ()
 
 
 @dataclass
@@ -1277,6 +1283,145 @@ class Piece:
             "biarc", point, {"split": split_value}, allowance, corner_radius, corner_allowance, label, notches, fold
         )
 
+    def arc_to(
+        self,
+        point,
+        *,
+        radius=None,
+        side: str = "left",
+        large_arc: bool = False,
+        allowance=0.0,
+        corner_radius=None,
+        corner_allowance=None,
+        notches=None,
+        fold: bool = False,
+        label: str | None = None,
+    ) -> "Piece":
+        """Add a circular arc with optional radius (auto = half the chord length)."""
+        if side not in ("left", "right"):
+            raise ValueError("arc side must be 'left' or 'right'")
+        if not isinstance(large_arc, bool):
+            raise ValueError("large_arc must be True or False")
+        radius_value = None
+        if radius is not None:
+            if isinstance(radius, bool) or not isinstance(radius, (int, float)):
+                raise ValueError("Arc radius must be a finite number")
+            radius_value = to_mm(float(radius))
+            if not math.isfinite(radius_value) or radius_value <= 0.0:
+                raise ValueError("Arc radius must be a positive number")
+        return self._add(
+            "arc",
+            point,
+            {"radius": radius_value, "side": side, "large_arc": large_arc},
+            allowance,
+            corner_radius,
+            corner_allowance,
+            label,
+            notches,
+            fold,
+        )
+
+    def polyline_to(
+        self,
+        points,
+        *,
+        bend_radius=0.0,
+        allowance=0.0,
+        corner_radius=None,
+        corner_allowance=None,
+        notches=None,
+        fold: bool = False,
+        label: str | None = None,
+    ) -> "Piece":
+        """Add a multi-segment straight edge through all points, optionally rounding internal bends."""
+        raw_points = list(points)
+        if not raw_points:
+            raise ValueError("polyline_to() needs at least one point")
+        if isinstance(bend_radius, bool) or not isinstance(bend_radius, (int, float)):
+            raise ValueError("bend_radius must be a finite non-negative number")
+        bend_value = to_mm(float(bend_radius))
+        if not math.isfinite(bend_value) or bend_value < 0.0:
+            raise ValueError("bend_radius must be a finite non-negative number")
+        targets = [_input_point(item) for item in raw_points]
+        return self._add(
+            "polyline",
+            targets[-1],
+            {"bend_radius": bend_value},
+            allowance,
+            corner_radius,
+            corner_allowance,
+            label,
+            notches,
+            fold,
+            target_is_mm=True,
+            via=targets[:-1],
+        )
+
+    def spline_to(
+        self,
+        points,
+        *,
+        tension: float = 0.5,
+        allowance=0.0,
+        corner_radius=None,
+        corner_allowance=None,
+        notches=None,
+        fold: bool = False,
+        label: str | None = None,
+    ) -> "Piece":
+        """Add a smooth Catmull-Rom spline through all points."""
+        raw_points = list(points)
+        if not raw_points:
+            raise ValueError("spline_to() needs at least one point")
+        if isinstance(tension, bool) or not isinstance(tension, (int, float)):
+            raise ValueError("Spline tension must be a number between 0 and 1")
+        tension_value = float(tension)
+        if not math.isfinite(tension_value) or not 0.0 <= tension_value <= 1.0:
+            raise ValueError("Spline tension must be between 0 and 1")
+        targets = [_input_point(item) for item in raw_points]
+        return self._add(
+            "spline",
+            targets[-1],
+            {"tension": tension_value},
+            allowance,
+            corner_radius,
+            corner_allowance,
+            label,
+            notches,
+            fold,
+            target_is_mm=True,
+            via=targets[:-1],
+        )
+
+    def arc3_to(
+        self,
+        middle,
+        end,
+        *,
+        allowance=0.0,
+        corner_radius=None,
+        corner_allowance=None,
+        notches=None,
+        fold: bool = False,
+        label: str | None = None,
+    ) -> "Piece":
+        """Add a circular arc passing through start -> middle -> end."""
+        mid_point = _input_point(middle)
+        end_point = _input_point(end)
+        return self._add(
+            "arc3",
+            end_point,
+            {},
+            allowance,
+            corner_radius,
+            corner_allowance,
+            label,
+            notches,
+            fold,
+            target_is_mm=True,
+            via=[mid_point],
+        )
+
     def close(self, *, allowance=0.0, notches=None, fold: bool = False, label: str | None = None) -> "Piece":
         if self._start is None:
             raise ValueError("Call start() before close()")
@@ -1301,21 +1446,27 @@ class Piece:
         fold,
         *,
         target_is_mm: bool = False,
+        via=None,
     ) -> "Piece":
         if self._start is None:
             raise ValueError("Call start() before adding connections")
         if self._closed:
             raise ValueError("The piece is already closed; no more connections can be added")
         target = np.asarray(point, dtype=float).copy() if target_is_mm else _input_point(point)
+        via_points = [np.asarray(item, dtype=float).copy() for item in (via or [])]
         allowance_value = _check_allowance(to_mm(allowance))
         corner = _check_corner(corner_radius, corner_allowance)
         notch_list = _normalize_notches(notches)
         fold_flag = bool(fold)
         previous = self._steps[-1].target if self._steps else self._start
-        if norm(target - previous) < 1e-9:
-            raise ValueError(
-                f"Point ({target[0]:g}, {target[1]:g}) repeats the previous point; zero-length edges are not allowed"
-            )
+        previous_check = previous
+        for next_point in [*via_points, target]:
+            if norm(next_point - previous_check) < 1e-9:
+                raise ValueError(
+                    f"Point ({next_point[0]:g}, {next_point[1]:g}) repeats the previous point; "
+                    "zero-length edges are not allowed"
+                )
+            previous_check = next_point
         closing = norm(target - self._start) < 1e-7
         if closing:
             if corner is not None:
@@ -1333,6 +1484,7 @@ class Piece:
                     label=label,
                     notches=notch_list,
                     fold=fold_flag,
+                    via=tuple(via_points),
                 )
             )
             self._closed = True
@@ -1347,6 +1499,7 @@ class Piece:
                     label=label,
                     notches=notch_list,
                     fold=fold_flag,
+                    via=tuple(via_points),
                 )
             )
         return self
@@ -1470,6 +1623,33 @@ class Piece:
                                 spec.params["split"],
                                 self.tolerance,
                             )
+                    elif spec.kind == "arc":
+                        curve = arc_from_chord(
+                            p0,
+                            p1,
+                            spec.params.get("radius"),
+                            side=spec.params.get("side", "left"),
+                            large_arc=bool(spec.params.get("large_arc", False)),
+                            tol=self.tolerance,
+                        )
+                    elif spec.kind == "polyline":
+                        waypoints = [p0, *spec.via, p1]
+                        curve = rounded_polyline_curve(
+                            waypoints,
+                            bend_radius=float(spec.params.get("bend_radius", 0.0)),
+                            tol=self.tolerance,
+                        )
+                    elif spec.kind == "spline":
+                        waypoints = [p0, *spec.via, p1]
+                        curve = spline_curve(
+                            waypoints,
+                            tension=float(spec.params.get("tension", 0.5)),
+                            tol=self.tolerance,
+                        )
+                    elif spec.kind == "arc3":
+                        if len(spec.via) != 1:
+                            raise ValueError("arc3 needs exactly one intermediate point")
+                        curve = arc_through_points([p0, spec.via[0], p1], self.tolerance)
                     else:
                         raise ValueError(f"unknown connection type {spec.kind!r}")
                 except ValueError as exc:

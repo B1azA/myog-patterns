@@ -38,6 +38,10 @@ piece = (
 | `catenary_to(point, sag=..., ...)` | Catenary (hanging chain) bulge with the given sag at the midpoint. | `sag` (required, signed) |
 | `tangent_arc_to(point, ...)` | Single circular arc tangent to the previous edge at its start point. | - |
 | `biarc_to(point, ...)` | Two mutually tangent circular arcs joining the points. | `split` in (0, 1), default `0.5` |
+| `arc_to(point, ...)` | Circular arc between two points; auto radius = half chord (semicircle). | `radius` (optional, >= half chord), `side` (`left`/`right`), `large_arc` |
+| `polyline_to(points, ...)` | Multi-point chain of straight segments; one edge with optional rounded bends. | `bend_radius` (default `0` = sharp) |
+| `spline_to(points, tension=0.5, ...)` | Smooth Catmull-Rom spline passing through all points. | `tension` in `[0, 1]`, default `0.5` |
+| `arc3_to(middle, end, ...)` | Circular arc passing through start, middle and end. | - |
 | `close(...)` | Straight line back to the start point; closes the piece. | - |
 
 All methods return the piece so calls can be chained.
@@ -191,3 +195,66 @@ Piece("panel")
 
 Passing `fold=True` marks an edge as a fold edge: it is drawn as a dash-dot
 line with a "cut on fold" label on the sheet (see [Metadata](metadata.md)).
+
+
+## Multi-point and radius-controlled curves
+
+These four connection types make it possible to build straps, handles, curved
+edges and rounded paths while keeping exact point control.
+
+```python
+# Polyline with rounded internal bends (one edge, one allowance/notch set)
+strap = (
+    Piece("strap")
+    .start((0, 0))
+    .polyline_to([(120, 0), (120, 40), (180, 40)], bend_radius=8, allowance=5)
+    .line_to((180, 60))
+    .line_to((0, 60))
+    .close(allowance=5)
+)
+
+# Smooth spline through waypoints
+panel = (
+    Piece("panel")
+    .start((0, 0))
+    .spline_to([(60, 20), (120, 0), (180, 25)], tension=0.5, allowance=10)
+    .line_to((180, 120))
+    .line_to((0, 120))
+    .close(allowance=10)
+)
+
+# Circular arc: empty radius = half chord (semicircle), explicit radius >= half chord
+hook = (
+    Piece("hook")
+    .start((0, 0))
+    .arc_to((80, 0), radius=55, side="left", allowance=4)
+    .line_to((80, 30))
+    .close(allowance=4)
+)
+
+# Arc through three points (start + middle + end)
+rounded = (
+    Piece("rounded")
+    .start((0, 0))
+    .arc3_to((30, -30), (60, 0), allowance=4)
+    .line_to((60, 60))
+    .close(allowance=4)
+)
+```
+
+- `polyline_to`, `spline_to` and `arc3_to` add **one edge** (one display letter,
+  allowance, notch coordinate range and label) even though they pass through
+  several points. `edge.kind` is `"polyline"`, `"spline"` or `"arc3"`.
+- `polyline_to(points, bend_radius=...)` rounds each internal waypoint with the
+  same radius; `0` keeps sharp corners controlled by the piece `join_style`.
+  The radius must fit within the adjacent straight segments.
+- `spline_to` uses centripetal Catmull-Rom interpolation through all points:
+  `tension=0` is looser/rounder, `0.5` is natural Catmull-Rom and `1` is
+  tighter.
+- `arc_to(point, radius=None, side="left", large_arc=False)`: `radius=None`
+  uses half the chord length (a semicircle); an explicit value must be at least
+  half the chord. `side` selects the bulge side and `large_arc=True` selects
+  the major arc when `radius > half chord`.
+- In the piece spec, multi-point connections store `"to": ["name1", "name2", ...]`
+  and `arc` stores `params.radius` (`null` for auto), `params.side` and
+  `params.large_arc`. Existing single-target specs remain valid.

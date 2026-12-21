@@ -28,7 +28,9 @@ sheet.save("pattern.svg")
 ## Features
 
 - **Connections**: `line_to`, `parabola_to`, `catenary_to`, `tangent_arc_to`,
-  `biarc_to`, `close` - with smooth tangent handling, automatic radius solving
+  `biarc_to`, `arc_to`, `polyline_to`, `spline_to`, `arc3_to`, `close` - with
+  smooth tangent handling, automatic radius solving, multi-point curves and
+  radius-controlled circular arcs
   and seam allowance per edge.
 - **Rounded corners**: `corner_radius` on a connection (or on `start`) rounds a
   sharp corner by radius only - between two lines, a line and a curve, or two

@@ -475,7 +475,15 @@ class Biarc(Curve):
 class SampledCurve(Curve):
     """Generic sampled curve with stored unit tangents (used for trimmed curves)."""
 
-    def __init__(self, points, tangents, kind: str, info: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        points,
+        tangents,
+        kind: str,
+        info: dict[str, Any] | None = None,
+        *,
+        trimmed: bool = True,
+    ):
         pts = np.asarray(points, dtype=float)
         tans = np.asarray(tangents, dtype=float)
         if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
@@ -495,7 +503,8 @@ class SampledCurve(Curve):
             raise ValueError("SampledCurve has zero length")
         self.kind = kind
         self.info = dict(info or {})
-        self.info["trimmed"] = True
+        if trimmed:
+            self.info["trimmed"] = True
 
     def start_tangent(self) -> np.ndarray:
         return self._unit_tangents[0].copy()
@@ -518,6 +527,349 @@ class SampledCurve(Curve):
         point = pts[index] + local * (pts[index + 1] - pts[index])
         tangent = (1.0 - local) * self._unit_tangents[index] + local * self._unit_tangents[index + 1]
         return point, tangent / norm(tangent)
+
+
+class PolylineCurve(Curve):
+    """Open polyline edge through explicit waypoints (sharp internal corners)."""
+
+    def __init__(self, points, *, kind: str = "polyline", info: dict[str, Any] | None = None):
+        pts = np.asarray(points, dtype=float)
+        if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
+            raise ValueError("Polyline needs at least two 2D points")
+        cleaned = [pts[0]]
+        for point in pts[1:]:
+            if norm(point - cleaned[-1]) > 1e-9:
+                cleaned.append(point)
+        if len(cleaned) < 2:
+            raise ValueError("Polyline has zero length")
+        self.points = np.asarray(cleaned, dtype=float)
+        segments = np.diff(self.points, axis=0)
+        seg_lengths = np.linalg.norm(segments, axis=1)
+        self._arc_lengths = np.concatenate([[0.0], np.cumsum(seg_lengths)])
+        self.length = float(self._arc_lengths[-1])
+        self._dirs = segments / seg_lengths[:, None]
+        self.kind = kind
+        self.info = dict(info or {})
+
+    def start_tangent(self) -> np.ndarray:
+        return self._dirs[0].copy()
+
+    def end_tangent(self) -> np.ndarray:
+        return self._dirs[-1].copy()
+
+    def locate_by_length(self, s: float) -> tuple[np.ndarray, np.ndarray]:
+        target = min(max(float(s), 0.0), self.length)
+        index = int(np.searchsorted(self._arc_lengths, target, side="right") - 1)
+        index = min(max(index, 0), len(self._dirs) - 1)
+        local = target - self._arc_lengths[index]
+        return self.points[index] + self._dirs[index] * local, self._dirs[index].copy()
+
+
+def arc_from_chord(
+    p0,
+    p1,
+    radius: float | None = None,
+    *,
+    side: str = "left",
+    large_arc: bool = False,
+    tol: float = 0.02,
+) -> CircularArc:
+    """Circular arc between two points with an optional explicit radius.
+
+    ``radius=None`` uses half the chord length (a semicircle). The arc bulges
+    to ``side`` ("left" or "right") of the travel direction from p0 to p1.
+    """
+    a = as_point(p0)
+    b = as_point(p1)
+    if side not in ("left", "right"):
+        raise ValueError("arc side must be 'left' or 'right'")
+    if not isinstance(large_arc, bool):
+        raise ValueError("large_arc must be True or False")
+    chord = b - a
+    d = norm(chord)
+    if d < 1e-9:
+        raise ValueError("Arc endpoints coincide")
+    u = chord / d
+    n_left = left_normal(u)
+    if radius is None:
+        r = 0.5 * d
+    else:
+        if isinstance(radius, bool) or not isinstance(radius, (int, float)):
+            raise ValueError("Arc radius must be a finite number")
+        r = float(radius)
+        if not math.isfinite(r) or r <= 0.0:
+            raise ValueError("Arc radius must be a positive number")
+        if r < 0.5 * d - 1e-7:
+            raise ValueError(
+                f"Arc radius {r:.3f} mm is smaller than half the chord length ({0.5 * d:.3f} mm)"
+            )
+        r = max(r, 0.5 * d)
+    half = 0.5 * d
+    h = math.sqrt(max(r * r - half * half, 0.0))
+    m = 0.5 * (a + b)
+    want_left = side == "left"
+    sign = 1.0 if want_left else -1.0
+    # Enumerate the two possible centers and both complementary arcs.
+    candidates: list[tuple[float, np.ndarray, float]] = []
+    for center_offset in (1.0, -1.0):
+        center = m + n_left * (center_offset * h)
+        a0 = math.atan2(a[1] - center[1], a[0] - center[0])
+        a1 = math.atan2(b[1] - center[1], b[0] - center[0])
+        positive = (a1 - a0) % (2.0 * math.pi)
+        if positive < 1e-9:
+            positive = 2.0 * math.pi
+        for sweep in (positive, positive - 2.0 * math.pi):
+            if abs(sweep) < 1e-9:
+                continue
+            mid_angle = a0 + 0.5 * sweep
+            mid_point = center + r * np.array([math.cos(mid_angle), math.sin(mid_angle)])
+            side_value = float(dot(mid_point - m, n_left))
+            is_semicircle = abs(abs(sweep) - math.pi) < 1e-6
+            is_major = abs(sweep) > math.pi + 1e-7
+            if is_major != large_arc and not (is_semicircle and large_arc):
+                continue
+            if side_value <= 1e-9 and not is_semicircle:
+                if want_left:
+                    continue
+            if side_value >= -1e-9 and not is_semicircle:
+                if not want_left:
+                    continue
+            if is_semicircle and side_value * sign < -1e-9:
+                continue
+            candidates.append((abs(side_value), center, sweep, a0))
+    # Prefer the candidate whose midpoint is farthest on the requested side.
+    best: tuple[float, np.ndarray, float, float] | None = None
+    for item in candidates:
+        if best is None or item[0] > best[0]:
+            best = item
+    if best is None:
+        # Fallback for near-semicircle numerical ties.
+        center = m - n_left * (sign * h)
+        a0 = math.atan2(a[1] - center[1], a[0] - center[0])
+        a1 = math.atan2(b[1] - center[1], b[0] - center[0])
+        positive = (a1 - a0) % (2.0 * math.pi)
+        if positive < 1e-9:
+            positive = 2.0 * math.pi
+        sweep = positive if not large_arc else -(2.0 * math.pi - positive)
+        if not want_left:
+            sweep = -sweep
+        best = (0.0, center, sweep, a0)
+    _abs_side, center, sweep, a0 = best
+    info = {"side": side, "large_arc": bool(large_arc), "auto_radius": radius is None}
+    return CircularArc(center, r, a0, sweep, tol, kind="arc", info=info)
+
+
+def arc_through_points(points, tol: float = 0.02) -> CircularArc:
+    """Unique circular arc through three non-collinear points (start, middle, end)."""
+    pts = np.asarray(points, dtype=float)
+    if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) != 3:
+        raise ValueError("Arc through 3 points needs exactly three points")
+    a, b, c = pts
+    if norm(b - a) < 1e-9 or norm(c - b) < 1e-9 or norm(c - a) < 1e-9:
+        raise ValueError("Arc through 3 points needs three distinct points")
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    cx, cy = float(c[0]), float(c[1])
+    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    scale = max(norm(b - a) * norm(c - a), 1.0)
+    if abs(d) < 1e-9 * scale:
+        raise ValueError("Arc through 3 points needs non-collinear points")
+    aa = ax * ax + ay * ay
+    bb = bx * bx + by * by
+    cc = cx * cx + cy * cy
+    ux = (aa * (by - cy) + bb * (cy - ay) + cc * (ay - by)) / d
+    uy = (aa * (cx - bx) + bb * (ax - cx) + cc * (bx - ax)) / d
+    center = np.array([ux, uy], dtype=float)
+    radius = norm(a - center)
+    if radius < 1e-9:
+        raise ValueError("Arc through 3 points is degenerate")
+    a0 = math.atan2(a[1] - center[1], a[0] - center[0])
+    a1 = math.atan2(b[1] - center[1], b[0] - center[0])
+    a2 = math.atan2(c[1] - center[1], c[0] - center[0])
+    two_pi = 2.0 * math.pi
+    d_mid = (a1 - a0) % two_pi
+    d_end = (a2 - a0) % two_pi
+    if d_end < 1e-9:
+        raise ValueError("Arc through 3 points has zero sweep")
+    if d_mid <= d_end + 1e-9:
+        sweep = d_end
+    else:
+        sweep = d_end - two_pi
+    return CircularArc(center, radius, a0, sweep, tol, kind="arc3")
+
+
+def spline_curve(points, tension: float = 0.5, tol: float = 0.02) -> SampledCurve:
+    """Centripetal Catmull-Rom spline through all points.
+
+    ``tension`` is in [0, 1]: 0 is looser/rounder, 0.5 is natural Catmull-Rom,
+    1 is tighter.
+    """
+    pts = np.asarray(points, dtype=float)
+    if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
+        raise ValueError("Spline needs at least two 2D points")
+    tension_value = float(tension)
+    if not math.isfinite(tension_value) or not 0.0 <= tension_value <= 1.0:
+        raise ValueError("Spline tension must be between 0 and 1")
+    for index in range(len(pts) - 1):
+        if norm(pts[index + 1] - pts[index]) < 1e-9:
+            raise ValueError("Spline points must not repeat consecutively")
+    if len(pts) == 2:
+        p0, p1 = pts
+        direction = unit(p1 - p0, "spline direction")
+        return SampledCurve(
+            np.array([p0, p1], dtype=float),
+            np.array([direction, direction], dtype=float),
+            "spline",
+            {"tension": tension_value},
+            trimmed=False,
+        )
+    alpha = 0.5
+    chords = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    intervals = chords ** alpha
+    ext = np.vstack([2.0 * pts[0] - pts[1], pts, 2.0 * pts[-1] - pts[-2]])
+    ext_intervals = np.concatenate([[intervals[0]], intervals, [intervals[-1]]])
+    knots = np.concatenate([[0.0], np.cumsum(ext_intervals)])
+    # Natural centripetal Catmull-Rom tangents at each original point, scaled by tension.
+    scale = 1.75 - 1.5 * tension_value
+    tangents_global = []
+    for j in range(len(pts)):
+        k = j + 1
+        tangent = (ext[k + 1] - ext[k - 1]) / max(knots[k + 1] - knots[k - 1], 1e-12)
+        tangents_global.append(tangent)
+    step_size = max(0.5, math.sqrt(max(tol, 1e-6) * 100.0))
+    out_points: list[np.ndarray] = []
+    out_tangents: list[np.ndarray] = []
+    for j in range(len(pts) - 1):
+        k = j + 1
+        dt = knots[k + 1] - knots[k]
+        m0 = tangents_global[j] * dt * scale
+        m1 = tangents_global[j + 1] * dt * scale
+        segment_len = norm(pts[j + 1] - pts[j])
+        if norm(m0) < 1e-12:
+            m0 = (pts[j + 1] - pts[j]) * scale
+        if norm(m1) < 1e-12:
+            m1 = (pts[j + 1] - pts[j]) * scale
+        steps = max(12, min(512, int(math.ceil(segment_len / step_size))))
+        for step_index in range(steps + 1):
+            if j > 0 and step_index == 0:
+                continue
+            u = step_index / steps
+            u2 = u * u
+            u3 = u2 * u
+            h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+            h10 = u3 - 2.0 * u2 + u
+            h01 = -2.0 * u3 + 3.0 * u2
+            h11 = u3 - u2
+            point = h00 * pts[j] + h10 * m0 + h01 * pts[j + 1] + h11 * m1
+            dh00 = 6.0 * u2 - 6.0 * u
+            dh10 = 3.0 * u2 - 4.0 * u + 1.0
+            dh01 = -6.0 * u2 + 6.0 * u
+            dh11 = 3.0 * u2 - 2.0 * u
+            derivative = dh00 * pts[j] + dh10 * m0 + dh01 * pts[j + 1] + dh11 * m1
+            if norm(derivative) < 1e-12:
+                derivative = pts[j + 1] - pts[j]
+            out_points.append(point)
+            out_tangents.append(derivative / norm(derivative))
+    return SampledCurve(
+        np.asarray(out_points, dtype=float),
+        np.asarray(out_tangents, dtype=float),
+        "spline",
+        {"tension": tension_value},
+        trimmed=False,
+    )
+
+
+def rounded_polyline_curve(points, bend_radius: float = 0.0, tol: float = 0.02) -> Curve:
+    """Polyline through all points, optionally rounding internal corners."""
+    pts = np.asarray(points, dtype=float)
+    if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2:
+        raise ValueError("Polyline needs at least two 2D points")
+    radius = float(bend_radius)
+    if not math.isfinite(radius) or radius < 0.0:
+        raise ValueError("Polyline bend_radius must be a non-negative number")
+    cleaned = [pts[0]]
+    for point in pts[1:]:
+        if norm(point - cleaned[-1]) < 1e-9:
+            continue
+        cleaned.append(point)
+    if len(cleaned) < 2:
+        raise ValueError("Polyline has zero length")
+    pts = np.asarray(cleaned, dtype=float)
+    if radius <= 1e-12 or len(pts) == 2:
+        return PolylineCurve(pts, kind="polyline", info={"bend_radius": radius})
+    n = len(pts)
+    seg_vecs = np.diff(pts, axis=0)
+    seg_lengths = np.linalg.norm(seg_vecs, axis=1)
+    dirs = seg_vecs / seg_lengths[:, None]
+    corners: dict[int, tuple[float, float, CircularArc]] = {}
+    trims = [0.0] * n
+    for i in range(1, n - 1):
+        ray_back = -dirs[i - 1]
+        ray_out = dirs[i]
+        cos_theta = max(-1.0, min(1.0, float(dot(ray_back, ray_out))))
+        theta = math.acos(cos_theta)
+        if theta > math.pi - 1e-4:
+            continue
+        if theta < 1e-4:
+            raise ValueError(f"polyline corner at waypoint {i + 1} is too sharp to round")
+        trim = radius / math.tan(0.5 * theta)
+        bisector = unit(ray_back + ray_out, "polyline corner bisector")
+        center = pts[i] + bisector * (radius / math.sin(0.5 * theta))
+        t1 = pts[i] + ray_back * trim
+        t2 = pts[i] + ray_out * trim
+        a1 = math.atan2(t1[1] - center[1], t1[0] - center[0])
+        a2 = math.atan2(t2[1] - center[1], t2[0] - center[0])
+        sweep = wrap_angle(a2 - a1)
+        if abs(sweep) < 1e-9:
+            continue
+        arc = CircularArc(center, radius, a1, sweep, tol, kind="fillet_arc")
+        trims[i] = trim
+        corners[i] = (a1, a2, arc)
+    for i in range(n - 1):
+        needed = (trims[i] if i > 0 else 0.0) + (trims[i + 1] if i + 1 < n - 1 else 0.0)
+        if needed > seg_lengths[i] + 1e-7:
+            raise ValueError(
+                f"polyline bend_radius {radius:g} mm is too large for the segment between waypoints "
+                f"{i + 1} and {i + 2} ({seg_lengths[i]:.2f} mm long); reduce bend_radius"
+            )
+    out_points: list[np.ndarray] = []
+    out_tangents: list[np.ndarray] = []
+
+    def add_point(point: np.ndarray, tangent: np.ndarray) -> None:
+        t = tangent / norm(tangent) if norm(tangent) > 1e-12 else tangent
+        if out_points and norm(point - out_points[-1]) < 1e-8:
+            # Same location (fillet tangent is continuous); keep the new tangent.
+            out_tangents[-1] = t
+            return
+        out_points.append(point)
+        out_tangents.append(t)
+
+    for i in range(n - 1):
+        start = pts[i] + dirs[i] * (trims[i] if i > 0 else 0.0)
+        end = pts[i + 1] - dirs[i] * (trims[i + 1] if i + 1 < n - 1 else 0.0)
+        if norm(end - start) > 1e-9:
+            add_point(start, dirs[i])
+            add_point(end, dirs[i])
+        elif not out_points:
+            add_point(start, dirs[i])
+        if i + 1 in corners:
+            a1, a2, arc = corners[i + 1]
+            segments = max(2, int(math.ceil(abs(arc.sweep) / max(math.sqrt(8.0 * tol / max(radius, 1e-6)), 1e-9))))
+            sign = 1.0 if arc.sweep > 0 else -1.0
+            for step_index in range(segments + 1):
+                angle = arc.start_angle + arc.sweep * (step_index / segments)
+                point = arc.center + radius * np.array([math.cos(angle), math.sin(angle)])
+                tangent = np.array([-math.sin(angle), math.cos(angle)]) * sign
+                add_point(point, tangent)
+    if len(out_points) < 2:
+        raise ValueError("Polyline has no usable length after rounding corners")
+    return SampledCurve(
+        np.asarray(out_points, dtype=float),
+        np.asarray(out_tangents, dtype=float),
+        "polyline",
+        {"bend_radius": radius},
+        trimmed=False,
+    )
 
 
 def _sample_unit_tangent(curve: Curve, index: int) -> np.ndarray:

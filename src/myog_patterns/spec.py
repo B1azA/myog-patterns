@@ -36,13 +36,29 @@ _TOP_LEVEL_KEYS = {
     "operations",
     "annotations",
 }
-_CONNECTION_TYPES = {"line", "parabola", "catenary", "tangent_arc", "biarc", "close"}
+_CONNECTION_TYPES = {
+    "line",
+    "parabola",
+    "catenary",
+    "tangent_arc",
+    "biarc",
+    "arc",
+    "polyline",
+    "spline",
+    "arc3",
+    "close",
+}
+_MULTI_POINT_TYPES = {"polyline", "spline", "arc3"}
 _PARAMS_BY_TYPE = {
     "line": set(),
     "parabola": {"sag"},
     "catenary": {"sag"},
     "tangent_arc": set(),
     "biarc": {"split"},
+    "arc": {"radius", "side", "large_arc"},
+    "polyline": {"bend_radius"},
+    "spline": {"tension"},
+    "arc3": set(),
     "close": set(),
 }
 _OPERATION_TYPES = {"add_notch", "add_dart", "mirror_join", "mirror", "rotate", "translate", "rename"}
@@ -379,6 +395,52 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
                 _fail(str(exc), cpath)
             continue
 
+        if kind in _MULTI_POINT_TYPES:
+            raw_targets = conn.get("to")
+            if not isinstance(raw_targets, (list, tuple)) or not raw_targets:
+                _fail(f"{kind} needs a list of target points in 'to'", f"{cpath}.to")
+            target_names = list(raw_targets)
+            if kind == "arc3" and len(target_names) != 2:
+                _fail("arc3 needs exactly two target points", f"{cpath}.to")
+            targets = []
+            for target_index, name in enumerate(target_names):
+                if not isinstance(name, str) or name not in points:
+                    _fail(
+                        f"target point {name!r} is not defined in points",
+                        f"{cpath}.to[{target_index}]",
+                    )
+                targets.append(points[name])
+            if corner_allowance is not None and corner_radius is None:
+                _fail("corner_allowance requires corner_radius", f"{cpath}.corner_allowance")
+            common = dict(
+                allowance=allowance,
+                corner_radius=corner_radius,
+                corner_allowance=corner_allowance,
+                notches=notches,
+                fold=fold,
+                label=label,
+            )
+            try:
+                if kind == "polyline":
+                    bend = params.get("bend_radius", 0.0)
+                    bend_value = _number(
+                        bend, f"{cpath}.params.bend_radius", name="bend_radius", nonnegative=True
+                    )
+                    piece.polyline_to(targets, bend_radius=bend_value, **common)
+                elif kind == "spline":
+                    tension = params.get("tension", 0.5)
+                    tension_value = _number(tension, f"{cpath}.params.tension", name="tension")
+                    if not 0.0 <= tension_value <= 1.0:
+                        _fail("tension must be between 0 and 1", f"{cpath}.params.tension")
+                    piece.spline_to(targets, tension=tension_value, **common)
+                else:
+                    piece.arc3_to(targets[0], targets[1], **common)
+            except PieceSpecError:
+                raise
+            except ValueError as exc:
+                _fail(str(exc), cpath)
+            continue
+
         to = conn.get("to")
         if not isinstance(to, str) or to not in points:
             _fail(f"target point {to!r} is not defined in points", f"{cpath}.to")
@@ -406,6 +468,18 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
                     piece.catenary_to(target, sag=sag, **common)
             elif kind == "tangent_arc":
                 piece.tangent_arc_to(target, **common)
+            elif kind == "arc":
+                raw_radius = params.get("radius")
+                radius = (
+                    None
+                    if raw_radius is None
+                    else _number(raw_radius, f"{cpath}.params.radius", name="radius", positive=True)
+                )
+                side = params.get("side", "left")
+                if side not in ("left", "right"):
+                    _fail("side must be 'left' or 'right'", f"{cpath}.params.side")
+                large_arc = _bool(params.get("large_arc", False), f"{cpath}.params.large_arc", name="large_arc")
+                piece.arc_to(target, radius=radius, side=side, large_arc=large_arc, **common)
             else:
                 split = params.get("split", 0.5)
                 split_value = _number(split, f"{cpath}.params.split", name="split")
@@ -657,9 +731,16 @@ def piece_to_spec(piece: Piece) -> dict[str, Any]:
         )
         kind = "close" if closing and step.kind == "line" else step.kind
         if closing and kind == "close":
-            to_name: str | None = None
+            to_name: Any = None
             corner_radius = None
             corner_allowance = None
+        elif kind in _MULTI_POINT_TYPES:
+            names = [add_point(point) for point in step.via]
+            names.append(add_point(step.target, start_name if closing else None))
+            to_name = names
+            corner = step.corner
+            corner_radius = None if corner is None else float(corner.radius)
+            corner_allowance = None if corner is None or corner.allowance is None else float(corner.allowance)
         else:
             to_name = add_point(step.target, start_name if closing else None)
             corner = step.corner
@@ -670,6 +751,15 @@ def piece_to_spec(piece: Piece) -> dict[str, Any]:
             params["sag"] = float(step.params["sag"])
         if "split" in step.params:
             params["split"] = float(step.params["split"])
+        if "bend_radius" in step.params:
+            params["bend_radius"] = float(step.params["bend_radius"])
+        if "tension" in step.params:
+            params["tension"] = float(step.params["tension"])
+        if step.kind == "arc":
+            radius_value = step.params.get("radius")
+            params["radius"] = None if radius_value is None else float(radius_value)
+            params["side"] = str(step.params.get("side", "left"))
+            params["large_arc"] = bool(step.params.get("large_arc", False))
         notches = []
         for notch in step.notches:
             if notch.at is not None:
