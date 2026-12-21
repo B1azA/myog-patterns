@@ -529,6 +529,21 @@ class SampledCurve(Curve):
         return point, tangent / norm(tangent)
 
 
+class RoundedPolylineCurve(SampledCurve):
+    """Sampled rounded polyline that keeps its line/arc component description for exact offsets."""
+
+    def __init__(self, points, tangents, bend_radius: float, components: list[dict[str, Any]]):
+        super().__init__(
+            points,
+            tangents,
+            "polyline",
+            {"bend_radius": float(bend_radius)},
+            trimmed=False,
+        )
+        self.bend_radius = float(bend_radius)
+        self.components = components
+
+
 class PolylineCurve(Curve):
     """Open polyline edge through explicit waypoints (sharp internal corners)."""
 
@@ -834,6 +849,7 @@ def rounded_polyline_curve(points, bend_radius: float = 0.0, tol: float = 0.02) 
             )
     out_points: list[np.ndarray] = []
     out_tangents: list[np.ndarray] = []
+    components: list[dict[str, Any]] = []
 
     def add_point(point: np.ndarray, tangent: np.ndarray) -> None:
         t = tangent / norm(tangent) if norm(tangent) > 1e-12 else tangent
@@ -848,12 +864,23 @@ def rounded_polyline_curve(points, bend_radius: float = 0.0, tol: float = 0.02) 
         start = pts[i] + dirs[i] * (trims[i] if i > 0 else 0.0)
         end = pts[i + 1] - dirs[i] * (trims[i + 1] if i + 1 < n - 1 else 0.0)
         if norm(end - start) > 1e-9:
+            components.append({"type": "line", "start": start, "end": end, "dir": dirs[i]})
             add_point(start, dirs[i])
             add_point(end, dirs[i])
         elif not out_points:
             add_point(start, dirs[i])
         if i + 1 in corners:
             a1, a2, arc = corners[i + 1]
+            components.append(
+                {
+                    "type": "arc",
+                    "center": arc.center,
+                    "radius": radius,
+                    "start_angle": arc.start_angle,
+                    "sweep": arc.sweep,
+                    "corner": pts[i + 1],
+                }
+            )
             segments = max(2, int(math.ceil(abs(arc.sweep) / max(math.sqrt(8.0 * tol / max(radius, 1e-6)), 1e-9))))
             sign = 1.0 if arc.sweep > 0 else -1.0
             for step_index in range(segments + 1):
@@ -863,12 +890,11 @@ def rounded_polyline_curve(points, bend_radius: float = 0.0, tol: float = 0.02) 
                 add_point(point, tangent)
     if len(out_points) < 2:
         raise ValueError("Polyline has no usable length after rounding corners")
-    return SampledCurve(
+    return RoundedPolylineCurve(
         np.asarray(out_points, dtype=float),
         np.asarray(out_tangents, dtype=float),
-        "polyline",
-        {"bend_radius": radius},
-        trimmed=False,
+        radius,
+        components,
     )
 
 

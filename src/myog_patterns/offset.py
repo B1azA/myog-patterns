@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, PolylineCurve, SampledCurve
+from .curves import Biarc, Catenary, CircularArc, Curve, Line, Parabola, PolylineCurve, RoundedPolylineCurve, SampledCurve
 from .geometry import (
     cross,
     dot,
@@ -26,6 +26,81 @@ class OffsetCurve:
     start_tangent: np.ndarray
     end_tangent: np.ndarray
     length: float
+
+
+def _offset_rounded_polyline(
+    curve: RoundedPolylineCurve,
+    allowance: float,
+    side_sign: float,
+    tol: float,
+    join_style: str,
+    miter_limit: float,
+) -> OffsetCurve:
+    """Exact offset of a polyline with circular fillets at its internal bends."""
+    if allowance <= 1e-12:
+        return OffsetCurve(curve.points.copy(), curve.start_tangent(), curve.end_tangent(), curve.length)
+    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]] = []
+    for component in curve.components:
+        if component["type"] == "line":
+            direction = component["dir"]
+            normal = left_normal(direction) * (side_sign * allowance)
+            part = np.array(
+                [component["start"] + normal, component["end"] + normal],
+                dtype=float,
+            )
+            parts.append((part, direction.copy(), direction.copy(), None))
+        else:
+            radius = float(component["radius"])
+            sweep = float(component["sweep"])
+            arc_sign = 1.0 if sweep > 0.0 else -1.0
+            new_radius = radius + arc_sign * side_sign * allowance
+            center = np.asarray(component["center"], dtype=float)
+            start_angle = float(component["start_angle"])
+            if new_radius <= 1e-7:
+                # The offset collapses the fillet on the inner side of the turn:
+                # remember the original corner so the neighbouring offset lines join.
+                if parts:
+                    parts[-1] = (parts[-1][0], parts[-1][1], parts[-1][2], component["corner"])
+                continue
+            part = sample_arc(center, new_radius, start_angle, sweep, tol)
+            start_tangent = np.array([-math.sin(start_angle), math.cos(start_angle)]) * arc_sign
+            end_angle = start_angle + sweep
+            end_tangent = np.array([-math.sin(end_angle), math.cos(end_angle)]) * arc_sign
+            parts.append((part, start_tangent, end_tangent, None))
+    if not parts:
+        raise ValueError("rounded polyline offset collapsed completely")
+    out: list[np.ndarray] = [pt for pt in parts[0][0]]
+    prev_end_tangent = parts[0][2]
+    for index in range(1, len(parts)):
+        part, start_tangent, end_tangent, _unused = parts[index]
+        point_a = out[-1]
+        point_b = part[0]
+        turn_denom = float(cross(prev_end_tangent, start_tangent))
+        turn_cos = float(dot(prev_end_tangent, start_tangent))
+        turn = math.atan2(abs(turn_denom), turn_cos)
+        if turn >= 1e-4 and norm(point_b - point_a) > 1e-9:
+            # A collapsed fillet left a gap between two offset lines: join them
+            # like a sharp corner using the piece join style.
+            joined = False
+            if join_style in ("miter", "round") and abs(turn_denom) > 1e-9:
+                w = point_b - point_a
+                s = float(cross(w, start_tangent) / turn_denom)
+                intersection = point_a + s * prev_end_tangent
+                limit = miter_limit * allowance
+                if norm(intersection - point_a) <= limit + 1e-9 and norm(intersection - point_b) <= limit + 1e-9:
+                    out[-1] = intersection
+                    part = part.copy()
+                    part[0] = intersection
+                    joined = True
+            if not joined:
+                pass  # bevel: keep the straight connector between point_a and point_b
+        for point in part:
+            if norm(point - out[-1]) > 1e-9:
+                out.append(point)
+        prev_end_tangent = end_tangent
+    result = np.asarray(out, dtype=float)
+    length = float(np.sum(np.linalg.norm(np.diff(result, axis=0), axis=1)))
+    return OffsetCurve(result, curve.start_tangent(), curve.end_tangent(), length)
 
 
 def _offset_polyline(
@@ -154,6 +229,10 @@ def offset_curve(
         normal = left_normal(curve._dir) * side_sign
         pts = np.array([curve.p0 + normal * a, curve.p1 + normal * a])
         return OffsetCurve(pts, curve._dir.copy(), curve._dir.copy(), curve.length)
+    if isinstance(curve, RoundedPolylineCurve):
+        return _offset_rounded_polyline(
+            curve, a, side_sign, tol, join_style, miter_limit
+        )
     if isinstance(curve, PolylineCurve):
         return _offset_polyline(curve, a, side_sign, join_style, miter_limit)
     if isinstance(curve, Biarc):

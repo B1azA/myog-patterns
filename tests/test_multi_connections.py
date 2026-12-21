@@ -179,3 +179,36 @@ def test_spline_offset_removes_tight_inner_loops() -> None:
         offset = offset_curve(tight, 10.0, side, 0.02)
         assert not has_self_intersection(offset.points, False)
         assert np.all(np.isfinite(offset.points))
+
+
+def test_rounded_polyline_offset_handles_allowance_larger_than_bend_radius() -> None:
+    from myog_patterns.curves import RoundedPolylineCurve
+    from myog_patterns.offset import offset_curve
+    from myog_patterns.geometry import has_self_intersection
+
+    points = [
+        (0, 0),
+        (100, 0),
+        (100, 60),
+        (140, 60),
+        (140, 120),
+        (40, 120),
+        (40, 80),
+        (0, 80),
+    ]
+    piece = (
+        Piece("rounded", join_style="miter")
+        .start((0, 0))
+        .polyline_to(points[1:], bend_radius=5, allowance=10)
+        .close(allowance=10)
+        .build()
+    )
+    assert not has_self_intersection(piece.cut, True)
+    assert not any("self-intersects" in warning for warning in piece.warnings)
+    curve = RoundedPolylineCurve(
+        [(0, 0), (10, 0)],
+        [(1, 0), (1, 0)],
+        5,
+        [{"type": "line", "start": np.array([0.0, 0.0]), "end": np.array([10.0, 0.0]), "dir": np.array([1.0, 0.0])}],
+    )
+    assert offset_curve(curve, 10.0, 1.0, 0.02).points.shape == (2, 2)
