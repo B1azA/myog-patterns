@@ -40,8 +40,9 @@ arguments after `piece`):
 
 - `position` (`x`, `y`) is in the **project unit** at call time, converted to
   millimetres internally. It gives the top-left corner of the transformed
-  piece's bounding box relative to the sheet content origin (top-left inside
-  `margin`). Both values must be finite and non-negative.
+  piece's bounding box relative to a fixed logical content origin. Both values
+  must be finite; negative values are allowed and make the sheet grow to the
+  left/up while the content is shifted inside the margins.
 - `rotation` is clockwise in degrees around the piece's bounding-box centre.
 - `mirror=True` flips the piece horizontally about that centre **before**
   rotating.
@@ -53,14 +54,17 @@ arguments after `piece`):
 - `sheet.manual_layout` is `True` when all pieces were added with explicit
   positions.
 
-Manual sheets grow to the right and down as needed: the sheet content width is
-the maximum `position.x + extent` and the content height is the maximum
-`position.y + extent` (the length table width/height is included when
-`show_length_table=True`). The outer margin, footer gap and calibration footer
-are unchanged, and all exports (`to_svg`, `save`, `render_tiled_pages`,
-`save_tiled`, `to_dxf`, `save_dxf`) respect the manual positions, including
-piece rotation, mirroring, annotations, holes, notches and darts. Duplicate
-names are still rejected.
+Manual sheets grow in all directions as needed: logical content bounds start at
+the origin `(0, 0)`, take the minimum and maximum of every placement's
+`position` and extent (the length table width/height is included when
+`show_length_table=True`), and content is then shifted inside `margin`. A
+negative `x` or `y` therefore enlarges the sheet to the left/up instead of
+moving other pieces, while positive-only layouts keep the original origin and
+dimensions. The outer margin, footer gap and calibration footer are unchanged,
+and all exports (`to_svg`, `save`, `render_tiled_pages`, `save_tiled`,
+`to_dxf`, `save_dxf`) respect the same layout, including piece rotation,
+mirroring, annotations, holes, notches and darts. Duplicate names are still
+rejected.
 
 More sheet-level output methods:
 
@@ -192,8 +196,9 @@ E      closing edge  80.00 mm  10 mm  line
 - In automatic layout, pieces are placed row by row into `columns` columns;
   each column is as wide as its widest piece/table and each row as tall as its
   tallest piece/table. In manual layout, positions come from
-  `Sheet.add(..., position=(x, y))` and the sheet grows right/down to fit the
-  placed bboxes, rotated/mirrored extents and length tables.
+  `Sheet.add(..., position=(x, y))` around a fixed logical origin and the sheet
+  grows in every direction to fit the placed bboxes (including negative
+  positions), rotated/mirrored extents and length tables.
 - The footer (when `calibration_square=True`) is 50 mm high (50.8 mm in inch
   mode) and contains:
   - the calibration square with the text "50 x 50 mm" (or "5 x 5 cm" in cm mode

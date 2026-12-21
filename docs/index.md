@@ -66,8 +66,9 @@ sheet.save("pattern.svg")
   inputs are interpreted in the project unit and all drawings, reports and
   exports display that unit.
 - **SVG sheet and manual placement**: grid layout or explicit
-  `sheet.add(piece, position=(x, y), rotation=..., mirror=...)` placements,
-  cut line, dashed stitch line, labels, metadata, notches, annotations, fold
+  `sheet.add(piece, position=(x, y), rotation=..., mirror=...)` placements
+  (negative X/Y allowed; the sheet grows in all directions around the logical
+  origin), cut line, dashed stitch line, labels, metadata, notches, annotations, fold
   lines, grainline arrow, length table, point labels and a calibration square.
 - **Piece spec**: versioned JSON serialization with `Piece.to_spec()` /
   `Piece.from_spec()` and `build_from_spec()`; canonical millimetre values,

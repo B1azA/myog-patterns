@@ -165,16 +165,16 @@ class Sheet:
         try:
             values = list(position)
         except TypeError:
-            raise ValueError("position must be a pair (x, y) of non-negative lengths") from None
+            raise ValueError("position must be a pair (x, y) of finite lengths") from None
         if len(values) != 2:
-            raise ValueError("position must be a pair (x, y) of non-negative lengths")
+            raise ValueError("position must be a pair (x, y) of finite lengths")
         converted: list[float] = []
         for value in values:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError("position coordinates must be finite non-negative lengths")
+                raise ValueError("position coordinates must be finite lengths")
             number = float(value)
-            if not math.isfinite(number) or number < 0.0:
-                raise ValueError("position coordinates must be finite and non-negative")
+            if not math.isfinite(number):
+                raise ValueError("position coordinates must be finite")
             converted.append(to_mm(number))
         return _PlacementSpec(x=converted[0], y=converted[1], rotation=rotation_value, mirror=mirror)
 
@@ -191,10 +191,12 @@ class Sheet:
         Without ``position`` the sheet uses the automatic grid layout.  With
         ``position=(x, y)`` (project units) it switches to manual layout and
         cannot be mixed with automatic placements.  ``x`` and ``y`` give the
-        top-left corner of the transformed piece's bounding box relative to the
-        top-left of the sheet content area.  ``rotation`` is clockwise in
-        degrees around the piece's bounding-box centre; ``mirror=True`` flips
-        the piece horizontally about the same centre before rotating.
+        top-left corner of the transformed piece's bounding box relative to a
+        fixed logical content origin.  Coordinates may be negative; the sheet
+        then grows to the left/up and content is shifted inside the margins.
+        ``rotation`` is clockwise in degrees around the piece's bounding-box
+        centre; ``mirror=True`` flips the piece horizontally about the same
+        centre before rotating.
         """
         if position is None and (rotation != 0.0 or mirror):
             raise ValueError("Sheet.add(): rotation and mirror require an explicit position=(x, y)")
@@ -249,19 +251,14 @@ class Sheet:
         return oriented, oriented_low, oriented_high
 
     def _manual_layout(self) -> tuple[list[_Placed], float, float, float, float]:
-        placed: list[_Placed] = []
-        content_width = 0.0
-        content_height = 0.0
+        prepared: list[tuple[BuildResult, np.ndarray, np.ndarray, float, float]] = []
+        min_x = 0.0
+        min_y = 0.0
+        max_x = 0.0
+        max_y = 0.0
         for result, spec in zip(self._results, self._placements):
             assert spec is not None
             oriented, low, high = self._oriented_result(result, spec.rotation, spec.mirror)
-            # Explicit x/y are measured from the top-left of the content area
-            # inside the sheet margins.
-            shift = np.array(
-                [self.margin + spec.x - float(low[0]), self.margin + spec.y - float(low[1])],
-                dtype=float,
-            )
-            placed.append(_Placed(result=oriented, shift=shift, low=low, high=high))
             width = float(high[0] - low[0])
             height = float(high[1] - low[1])
             extent_width = width
@@ -269,8 +266,27 @@ class Sheet:
             if self.show_length_table:
                 extent_width = max(extent_width, _table_width(oriented))
                 extent_height += _table_extra_height(oriented)
-            content_width = max(content_width, spec.x + extent_width)
-            content_height = max(content_height, spec.y + extent_height)
+            prepared.append((oriented, low, high, spec.x, spec.y))
+            min_x = min(min_x, spec.x)
+            min_y = min(min_y, spec.y)
+            max_x = max(max_x, spec.x + extent_width)
+            max_y = max(max_y, spec.y + extent_height)
+
+        # Explicit x/y are measured from a fixed logical content origin; the sheet
+        # grows in all directions when placements are negative and content is
+        # shifted inside the margins.
+        content_width = max_x - min_x
+        content_height = max_y - min_y
+        placed: list[_Placed] = []
+        for oriented, low, high, x_mm, y_mm in prepared:
+            shift = np.array(
+                [
+                    self.margin + (x_mm - min_x) - float(low[0]),
+                    self.margin + (y_mm - min_y) - float(low[1]),
+                ],
+                dtype=float,
+            )
+            placed.append(_Placed(result=oriented, shift=shift, low=low, high=high))
 
         sheet_width = self.margin * 2.0 + content_width
         footer = self._calibration_size() if self.calibration_square else 0.0

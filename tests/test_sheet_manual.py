@@ -78,22 +78,58 @@ def test_manual_placement_validation() -> None:
         sheet.add(_rect("a"), rotation=90)
     with pytest.raises(ValueError, match="rotation and mirror require"):
         sheet.add(_rect("a"), mirror=True)
-    for position, kwargs in [
-        ((-1, 0), {}),
-        ((0, 10), {"position": (0, float("nan"))}),
-        ((1, 2, 3), {}),
-        (("1", 2), {}),
-        ((True, 2), {}),
+    for position in [
+        (0, float("nan")),
+        (float("inf"), 0),
+        (1, 2, 3),
+        ("1", 2),
+        (True, 2),
     ]:
         with pytest.raises(ValueError):
-            if "position" in kwargs:
-                sheet.add(_rect("bad"), position=kwargs["position"])
-            else:
-                sheet.add(_rect("bad"), position=position)
+            sheet.add(_rect("bad"), position=position)
     with pytest.raises(ValueError, match="rotation"):
         sheet.add(_rect("bad"), position=(0, 0), rotation=float("inf"))
     with pytest.raises(ValueError, match="mirror"):
         sheet.add(_rect("bad"), position=(0, 0), mirror="yes")  # type: ignore[arg-type]
+
+
+def test_negative_manual_positions_grow_sheet_in_all_directions() -> None:
+    sheet = Sheet()
+    sheet.add(_rect("negative"), position=(-20, -30))
+    placed, sheet_w, sheet_h, content_w, content_h = sheet._layout()
+    item = placed[0]
+    # Logical content bounds: x in [-20, 80], y in [-30, 20].
+    assert content_w == pytest.approx(100.0)
+    assert content_h == pytest.approx(50.0)
+    assert sheet_w == pytest.approx(2 * 15.0 + 100.0)
+    assert sheet_h == pytest.approx(15.0 + 50.0 + 20.0 + 50.0 + 15.0)
+    # Content is shifted inside the margins: low = margin + (x - min_x).
+    assert np.allclose(item.low + item.shift, [15.0, 15.0])
+    assert np.allclose(item.high + item.shift, [115.0, 65.0])
+    # Positive-only layouts keep the old origin and dimensions.
+    positive = Sheet()
+    positive.add(_rect("positive"), position=(20, 30))
+    p_placed, p_w, p_h, p_cw, p_ch = positive._layout()
+    assert (p_cw, p_ch) == (pytest.approx(120.0), pytest.approx(80.0))
+    assert np.allclose(p_placed[0].low + p_placed[0].shift, [35.0, 45.0])
+
+
+def test_negative_and_positive_placements_share_logical_origin() -> None:
+    sheet = Sheet(show_length_table=True)
+    sheet.add(_rect("right"), position=(20, 0))
+    sheet.add(_rect("left"), position=(-30, 10))
+    placed, sheet_w, sheet_h, content_w, content_h = sheet._layout()
+    right_item, left_item = placed
+    # Right piece low = margin + (20 - (-30)) = 65, left piece low = margin.
+    assert np.allclose(left_item.low + left_item.shift, [15.0, 25.0])
+    assert np.allclose(right_item.low + right_item.shift, [65.0, 15.0])
+    assert content_w > 100.0  # table extents are included
+    assert sheet_w == pytest.approx(30.0 + content_w)
+    assert sheet_h >= 15.0 + content_h + 15.0
+    # All sheet exports consume the same layout without errors.
+    assert sheet.to_svg().startswith("<svg")
+    assert sheet.to_dxf().endswith("0\nEOF\n")
+    assert sheet.render_tiled_pages(page="A6")[0].svg
 
 
 def test_manual_sheet_exports_and_tiling(tmp_path) -> None:
