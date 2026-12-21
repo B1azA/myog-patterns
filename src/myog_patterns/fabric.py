@@ -242,13 +242,23 @@ class FabricLayout:
             ],
         }
 
-    def to_svg_string(self, *, margin: float | None = None, title: str | None = None) -> str:
-        """Render the fabric strip layout as an SVG string (1:1 mm viewBox)."""
+    def to_svg_string(
+        self,
+        *,
+        margin: float | None = None,
+        title: str | None = None,
+        show_info: bool = True,
+    ) -> str:
+        """Render the fabric strip layout as an SVG string (1:1 mm viewBox).
+
+        Set ``margin=0`` and ``show_info=False`` for a page that matches the
+        roll rectangle exactly (used by interactive editors).
+        """
         margin_mm = 15.0 if margin is None else to_mm(margin)
         width = self.fabric_width
         length = max(self.length, 1.0)
         page_w = width + 2.0 * margin_mm
-        page_h = length + 2.0 * margin_mm + 12.0
+        page_h = length + 2.0 * margin_mm + (12.0 if show_info else 0.0)
         dwg = svgwrite.Drawing(
             size=(f"{page_w:.2f}mm", f"{page_h:.2f}mm"),
             viewBox=f"0 0 {page_w:.2f} {page_h:.2f}",
@@ -310,28 +320,39 @@ class FabricLayout:
                 )
             )
             dwg.add(group)
-        info = (
-            f"Fabric: {format_length(width, 2)} wide x {format_length(length, 2)} long | "
-            f"utilization {self.utilization * 100.0:.1f} %"
-        )
-        if title:
-            info = f"{title} | {info}"
-        dwg.add(
-            dwg.text(
-                info,
-                insert=(margin_mm, round(page_h - margin_mm - 1.0, 3)),
-                font_size="4",
-                font_family="sans-serif",
-                fill="#111111",
+        if show_info:
+            info = (
+                f"Fabric: {format_length(width, 2)} wide x {format_length(length, 2)} long | "
+                f"utilization {self.utilization * 100.0:.1f} %"
             )
-        )
+            if title:
+                info = f"{title} | {info}"
+            dwg.add(
+                dwg.text(
+                    info,
+                    insert=(margin_mm, round(page_h - margin_mm - 1.0, 3)),
+                    font_size="4",
+                    font_family="sans-serif",
+                    fill="#111111",
+                )
+            )
         return dwg.tostring()
 
-    def save_svg(self, path: str | Path, *, margin: float | None = None, title: str | None = None) -> Path:
+    def save_svg(
+        self,
+        path: str | Path,
+        *,
+        margin: float | None = None,
+        title: str | None = None,
+        show_info: bool = True,
+    ) -> Path:
         """Render the fabric strip layout to an SVG file (see `to_svg_string`)."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(self.to_svg_string(margin=margin, title=title), encoding="utf-8")
+        target.write_text(
+            self.to_svg_string(margin=margin, title=title, show_info=show_info),
+            encoding="utf-8",
+        )
         return target
 
 

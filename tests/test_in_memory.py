@@ -101,3 +101,7 @@ def test_fabric_to_svg_string_matches_save(tmp_path: Path) -> None:
     path = layout.save_svg(tmp_path / "fabric.svg", title="Fabric")
     assert path.read_text(encoding="utf-8") == text
     assert "Fabric" in text
+    bare = layout.to_svg_string(margin=0, show_info=False)
+    assert 'width="150mm"' in bare or 'width="150.00mm"' in bare
+    assert "Fabric:" not in bare
+    assert bare == layout.save_svg(tmp_path / "bare.svg", margin=0, show_info=False).read_text(encoding="utf-8")

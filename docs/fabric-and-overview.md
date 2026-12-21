@@ -72,8 +72,8 @@ the library.
 | `utilization` | `material_area_mm2 / area_mm2` (0..1). |
 | `summary()` | Multi-line report in project units (width, length used, material area, fabric area, utilization, each placement). |
 | `to_dict()` | Dictionary with values in the project unit (`units`, `fabric_width`, `length`, `spacing`, `fabric_area`, `material_area`, `utilization`, `placements`; each placement also includes `rotation` and `mirror`). |
-| `to_svg_string(margin=None, title=None)` | Renders the fabric strip with pieces (cut/stitch, holes, labels, sizes) to an SVG string without writing a file. Annotations are not drawn in the fabric SVG. |
-| `save_svg(path, margin=None, title=None)` | Writes the `to_svg_string(...)` output to an SVG file and returns the path. Pass the same `title` when comparing both. |
+| `to_svg_string(margin=None, title=None, show_info=True)` | Renders the fabric strip with pieces (cut/stitch, holes, labels, sizes) to an SVG string without writing a file. Annotations are not drawn in the fabric SVG. Set `margin=0` and `show_info=False` for a page matching the roll rectangle exactly (no margins or footer text). |
+| `save_svg(path, margin=None, title=None, show_info=True)` | Writes the `to_svg_string(...)` output to an SVG file and returns the path. Pass the same `title` when comparing both. |
 
 Each `FabricPlacement` has `index`, `result` (oriented piece geometry before
 translation), `original` (the original `BuildResult`; a `Piece` input is built
