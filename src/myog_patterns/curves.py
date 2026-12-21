@@ -921,6 +921,22 @@ def trim_curve(curve: Curve, start_trim: float, end_trim: float, tol: float = 0.
         return curve
     if isinstance(curve, Line):
         return Line(curve.p0 + curve._dir * start_trim, curve.p1 - curve._dir * end_trim)
+    if isinstance(curve, PolylineCurve):
+        p_start, _ = curve.locate_by_length(start_trim)
+        p_end, _ = curve.locate_by_length(curve.length - end_trim)
+        points = [p_start]
+        for index in range(len(curve.points)):
+            position = float(curve._arc_lengths[index])
+            if position > start_trim + 1e-9 and position < curve.length - end_trim - 1e-9:
+                points.append(curve.points[index])
+        points.append(p_end)
+        cleaned = [points[0]]
+        for point in points[1:]:
+            if norm(point - cleaned[-1]) > 1e-9:
+                cleaned.append(point)
+        if len(cleaned) < 2:
+            return None
+        return PolylineCurve(np.asarray(cleaned, dtype=float), kind=curve.kind, info=dict(curve.info))
     if isinstance(curve, CircularArc):
         sign = curve._direction_sign()
         new_start = curve.start_angle + sign * start_trim / curve.radius

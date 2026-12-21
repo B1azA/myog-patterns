@@ -1,6 +1,6 @@
 [project]
 name = "myog-patterns"
-version = "0.0.7"
+version = "0.0.8"
 description = "Pattern drafting helpers for MYOG projects (tents, tarps, bags)"
 readme = "README.md"
 requires-python = ">=3.12"

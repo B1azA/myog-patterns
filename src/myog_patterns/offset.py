@@ -98,6 +98,47 @@ def _offset_polyline(
     return OffsetCurve(result, curve.start_tangent(), curve.end_tangent(), length)
 
 
+def _remove_self_intersections(points) -> np.ndarray:
+    """Trim self-intersecting loops from a sampled offset polyline (tight inner bends)."""
+    pts = np.asarray(points, dtype=float)
+    for _ in range(200):
+        if len(pts) < 4:
+            break
+        segments = len(pts) - 1
+        clipped = False
+        for i in range(segments - 1):
+            p1 = pts[i]
+            p2 = pts[i + 1]
+            d1 = p2 - p1
+            for j in range(i + 2, segments):
+                p3 = pts[j]
+                p4 = pts[j + 1]
+                d2 = p4 - p3
+                denom = float(d1[0] * d2[1] - d1[1] * d2[0])
+                if abs(denom) < 1e-14:
+                    continue
+                w = p3 - p1
+                t = float(w[0] * d2[1] - w[1] * d2[0]) / denom
+                u = float(w[0] * d1[1] - w[1] * d1[0]) / denom
+                eps = 1e-7
+                if eps < t < 1.0 - eps and eps < u < 1.0 - eps:
+                    intersection = p1 + t * d1
+                    merged = list(pts[: i + 1]) + [intersection] + list(pts[j + 1 :])
+                    cleaned = [merged[0]]
+                    for point in merged[1:]:
+                        if norm(point - cleaned[-1]) > 1e-9:
+                            cleaned.append(point)
+                    if len(cleaned) >= 2:
+                        pts = np.asarray(cleaned, dtype=float)
+                    clipped = True
+                    break
+            if clipped:
+                break
+        if not clipped:
+            break
+    return pts
+
+
 def offset_curve(
     curve: Curve,
     allowance: float,
@@ -146,7 +187,8 @@ def offset_curve(
             return OffsetCurve(curve.points.copy(), curve.start_tangent(), curve.end_tangent(), curve.length)
         tangent = curve.unit_tangents()
         normals = np.column_stack([tangent[:, 1], -tangent[:, 0]]) * side_sign
-        pts = curve.points + normals * a
+        raw_pts = curve.points + normals * a
+        pts = _remove_self_intersections(raw_pts)
         length = float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1)))
         return OffsetCurve(pts, curve.start_tangent(), curve.end_tangent(), length)
     raise TypeError(f"Unsupported curve type: {type(curve).__name__}")

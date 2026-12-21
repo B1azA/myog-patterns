@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from myog_patterns import Piece, build_from_spec, piece_to_spec
+from myog_patterns.curves import spline_curve
 
 
 def _rect_after(piece: Piece) -> Piece:
@@ -131,3 +132,50 @@ def test_multi_point_connections_validate_waypoints() -> None:
         Piece("tension").start((0, 0)).spline_to([(10, 0)], tension=2)
     with pytest.raises(ValueError, match="bend_radius"):
         Piece("too_big").start((0, 0)).polyline_to([(5, 0), (5, 10)], bend_radius=10).line_to((0, 10)).close().build()
+
+
+def test_trimmed_polyline_keeps_sharp_corners_and_clean_allowance_line() -> None:
+    from myog_patterns.curves import PolylineCurve, trim_curve
+
+    curve = PolylineCurve([(0, 0), (50, 0), (50, 50), (100, 50)], kind="polyline")
+    trimmed = trim_curve(curve, 5, 5)
+    assert isinstance(trimmed, PolylineCurve)
+    assert trimmed.points.tolist() == [[5.0, 0.0], [50.0, 0.0], [50.0, 50.0], [95.0, 50.0]]
+
+    # A connection corner radius trims the end of the polyline; the allowance
+    # line must still join every internal bend instead of zigzagging.
+    piece = (
+        Piece("trimmed")
+        .start((-20, 0))
+        .line_to((0, 0), allowance=10)
+        .polyline_to(
+            [(50, 30), (45, 70), (90, 75), (130, 70), (125, 35), (160, 20)],
+            bend_radius=0,
+            allowance=10,
+            corner_radius=8,
+        )
+        .line_to((160, 120))
+        .line_to((-20, 120))
+        .close(allowance=10)
+        .build()
+    )
+    assert piece.edges[1].kind == "polyline"
+    assert piece.edges[1].info.get("trimmed") is None
+    # The cut line must not backtrack across the polyline corners.
+    assert piece.cut.shape[0] < 40
+    assert not any("self-intersects" in warning for warning in piece.warnings)
+
+
+def test_spline_offset_removes_tight_inner_loops() -> None:
+    from myog_patterns.offset import offset_curve
+    from myog_patterns.geometry import has_self_intersection
+
+    tight = spline_curve(
+        [(0, 0), (50, 40), (55, 80), (95, 85), (130, 80), (125, 20), (165, 0)],
+        tension=0.5,
+        tol=0.02,
+    )
+    for side in (1.0, -1.0):
+        offset = offset_curve(tight, 10.0, side, 0.02)
+        assert not has_self_intersection(offset.points, False)
+        assert np.all(np.isfinite(offset.points))
