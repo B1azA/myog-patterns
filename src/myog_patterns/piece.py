@@ -637,6 +637,139 @@ class BuildResult:
         info.notches.append(mark)
         return mark
 
+    def length_between(self, point_a, point_b, edge, *, tolerance: float = 1e-6) -> float:
+        """Return the stitch length between two points along one of the outline paths.
+
+        ``point_a`` and ``point_b`` are (x, y) coordinates in millimetres. They
+        are projected onto the nearest point of the stitch outline, so sharp
+        corners that were replaced by a rounded corner still resolve to the
+        adjacent fillet. For an open piece there is one path between the points.
+        For a closed piece the two possible paths are distinguished by ``edge``:
+        pass the edge index or its letter (``"A"``, ``"B"`` ...); the path that
+        runs along that edge is measured.
+        """
+        if not self.edges:
+            raise ValueError("Piece has no edges")
+        try:
+            target_a = np.asarray(point_a, dtype=float)
+            target_b = np.asarray(point_b, dtype=float)
+        except (TypeError, ValueError):
+            raise ValueError("Points must be (x, y) coordinate pairs") from None
+        if target_a.shape != (2,) or target_b.shape != (2,):
+            raise ValueError("Points must be (x, y) coordinate pairs")
+        if not (np.all(np.isfinite(target_a)) and np.all(np.isfinite(target_b))):
+            raise ValueError("Points must have finite coordinates")
+
+        if isinstance(edge, bool):
+            raise ValueError("Edge must be an edge index or letter")
+        if isinstance(edge, (int, np.integer)):
+            edge_index = int(edge)
+            if not 0 <= edge_index < len(self.edges):
+                raise ValueError(f"Edge index {edge_index} is out of range (piece has {len(self.edges)} edges)")
+        elif isinstance(edge, str):
+            text = edge.strip()
+            if not text:
+                raise ValueError("Edge must not be empty")
+            if text.isdigit():
+                edge_index = int(text)
+                if not 0 <= edge_index < len(self.edges):
+                    raise ValueError(f"Edge index {edge_index} is out of range (piece has {len(self.edges)} edges)")
+            else:
+                matches = [item.index for item in self.edges if item.letter.upper() == text.upper()]
+                if not matches:
+                    letters = ", ".join(item.letter for item in self.edges)
+                    raise ValueError(f"Unknown edge {edge!r} (available edges: {letters})")
+                edge_index = matches[0]
+        else:
+            raise ValueError("Edge must be an edge index or letter")
+
+        def project(target: np.ndarray) -> float:
+            best_distance = math.inf
+            best_s = 0.0
+            edge_start = 0.0
+            for item in self.edges:
+                pts = np.asarray(item.points, dtype=float)
+                if len(pts) < 2:
+                    edge_start += item.length
+                    continue
+                segments = pts[1:] - pts[:-1]
+                seg_lengths = np.linalg.norm(segments, axis=1)
+                polyline_length = float(seg_lengths.sum())
+                if polyline_length <= 1e-12:
+                    edge_start += item.length
+                    continue
+                cursor = 0.0
+                for seg_index, (segment, seg_length) in enumerate(zip(segments, seg_lengths)):
+                    if seg_length > 1e-15:
+                        start = pts[seg_index]
+                        denom = float(np.dot(segment, segment))
+                        t = float(np.dot(target - start, segment) / denom) if denom > 0.0 else 0.0
+                        t = min(1.0, max(0.0, t))
+                        closest = start + t * segment
+                        distance = float(np.linalg.norm(target - closest))
+                        if distance < best_distance - 1e-12:
+                            best_distance = distance
+                            local = cursor + t * float(seg_length)
+                            best_s = edge_start + local / polyline_length * item.length
+                    cursor += float(seg_length)
+                edge_start += item.length
+            return best_s
+
+        s_a = project(target_a)
+        s_b = project(target_b)
+
+        if not self.closed:
+            lo, hi = sorted((s_a, s_b))
+            selected = self.edges[edge_index]
+            edge_lo = sum(item.length for item in self.edges[:edge_index])
+            edge_hi = edge_lo + selected.length
+            overlap = max(0.0, min(hi, edge_hi) - max(lo, edge_lo))
+            if hi - lo > tolerance and overlap <= tolerance:
+                raise ValueError(
+                    f"Edge {selected.letter} is not on the path between the two points"
+                )
+            return float(hi - lo)
+
+        total = float(sum(item.length for item in self.edges))
+        if total <= 0.0:
+            return 0.0
+        # Normalize positions on the closed loop.
+        if s_a >= total - tolerance:
+            s_a = 0.0
+        if s_b >= total - tolerance:
+            s_b = 0.0
+        if abs(s_a - s_b) <= tolerance:
+            return 0.0
+
+        edge_start = sum(item.length for item in self.edges[:edge_index])
+        edge_end = edge_start + self.edges[edge_index].length
+        # Both points within the selected edge: the direct segment along that
+        # edge is the selected path (the other path goes all the way around).
+        inside_a = edge_start - tolerance <= s_a <= edge_end + tolerance
+        inside_b = edge_start - tolerance <= s_b <= edge_end + tolerance
+        if inside_a and inside_b:
+            return float(abs(s_b - s_a))
+
+        def overlap_segments(segments: list[tuple[float, float]]) -> float:
+            result = 0.0
+            for lo, hi in segments:
+                if hi > lo:
+                    result += max(0.0, min(hi, edge_end) - max(lo, edge_start))
+            return result
+
+        if s_a < s_b:
+            forward_segments = [(s_a, s_b)]
+            forward_length = s_b - s_a
+        else:
+            forward_segments = [(s_a, total), (0.0, s_b)]
+            forward_length = total - s_a + s_b
+        if overlap_segments(forward_segments) > tolerance:
+            return float(forward_length)
+        backward_length = total - forward_length
+        if backward_length <= tolerance:
+            return 0.0
+        return float(backward_length)
+
     def seam_part(self, edge: int, start: float = 0.0, end: float = 1.0, label: str | None = None):
         """Return a `SeamPart` reference for seam matching and notch suggestions."""
         from .seams import SeamPart

@@ -81,6 +81,11 @@ sheet.save("pattern.svg")
 - **Edge labels and length table**: optional letters `A, B, C, ...` along the
   stitch line and a table of stitch edge lengths, seam allowances and types
   below each piece.
+- **Length between points**: `result.length_between(point_a, point_b, edge)`
+  measures the stitch length between two (x, y) points along the outline path
+  that runs through the selected edge index or letter. On a closed piece the
+  edge selects one of the two possible paths; sharp corners are projected onto
+  the nearest stitch/fillet point.
 - **Symmetry and transforms**: build an open half piece and call
   `mirror_join(axis=..., at=...)` to get the full closed piece (cut line and
   notches included); `translated`, `rotated`, `mirrored` and `renamed` return
