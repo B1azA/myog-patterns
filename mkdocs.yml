@@ -17,6 +17,7 @@ nav:
   - Tiled printing and export: printing-and-export.md
   - Fabric layout and overview: fabric-and-overview.md
   - Annotations: annotations.md
+  - Internal seams: internal-seams.md
   - Piece spec: piece-spec.md
   - Parameters: parameters.md
   - Low-level curves: low-level-curves.md

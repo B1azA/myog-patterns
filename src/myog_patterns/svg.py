@@ -117,6 +117,8 @@ class Sheet:
         show_darts: bool = True,
         dart_color: str = "#6a1b9a",
         show_fold_lines: bool = True,
+        show_internal_seams: bool = True,
+        internal_seam_color: str = "#0f766e",
         calibration_square: bool = True,
         stitch_color: str = "#d32f2f",
         cut_color: str = "#000000",
@@ -148,6 +150,8 @@ class Sheet:
         self.show_darts = show_darts
         self.dart_color = dart_color
         self.show_fold_lines = bool(show_fold_lines)
+        self.show_internal_seams = bool(show_internal_seams)
+        self.internal_seam_color = internal_seam_color
         self.calibration_square = calibration_square
         self.stitch_color = stitch_color
         self.cut_color = cut_color
@@ -521,6 +525,8 @@ class Sheet:
         self._draw_fold_edges(dwg, group, item)
         if self.show_fold_lines:
             self._draw_fold_lines(dwg, group, item)
+        if self.show_internal_seams:
+            self._draw_internal_seams(dwg, group, item)
         self._draw_notches(dwg, group, item)
         if self.show_darts:
             self._draw_darts(dwg, group, item)
@@ -692,6 +698,70 @@ class Sheet:
                         class_="hem-fold-label",
                     )
                 )
+
+    def _draw_internal_seams(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
+        result = item.result
+        shift = item.shift
+        for seam in result.internal_seams:
+            points = [(round(float(x), 3), round(float(y), 3)) for x, y in seam.points + shift]
+            group.add(
+                dwg.polyline(
+                    points,
+                    fill="none",
+                    stroke=self.internal_seam_color,
+                    stroke_width=0.4,
+                    stroke_dasharray="5,2,1.2,2",
+                    stroke_linejoin="round",
+                    stroke_linecap="round",
+                    class_="internal-seam",
+                )
+            )
+            if len(seam.points) >= 2 and seam.label:
+                middle, tangent = _polyline_point(seam.points, 0.5)
+                normal = left_normal(tangent)
+                label_point = middle - normal * 2.6 + shift
+                angle = math.degrees(math.atan2(float(tangent[1]), float(tangent[0])))
+                if angle > 90.0 or angle < -90.0:
+                    angle += 180.0
+                lx, ly = float(label_point[0]), float(label_point[1])
+                group.add(
+                    dwg.text(
+                        seam.label,
+                        insert=(round(lx, 3), round(ly, 3)),
+                        text_anchor="middle",
+                        font_size="2.4",
+                        font_family="sans-serif",
+                        fill=self.internal_seam_color,
+                        transform=f"rotate({angle:.2f} {lx:.2f} {ly:.2f})",
+                        class_="internal-seam-label",
+                    )
+                )
+            for notch in seam.notches:
+                point = notch.point + shift
+                start = point - notch.normal * 2.0
+                end = point + notch.normal * 2.0
+                group.add(
+                    dwg.line(
+                        start=(round(float(start[0]), 3), round(float(start[1]), 3)),
+                        end=(round(float(end[0]), 3), round(float(end[1]), 3)),
+                        stroke=self.internal_seam_color,
+                        stroke_width=0.35,
+                        class_="internal-seam-notch",
+                    )
+                )
+                if notch.label:
+                    label_point = end + notch.normal * 1.6
+                    group.add(
+                        dwg.text(
+                            notch.label,
+                            insert=(round(float(label_point[0]), 3), round(float(label_point[1]), 3)),
+                            text_anchor="middle",
+                            font_size="2.2",
+                            font_family="sans-serif",
+                            fill=self.internal_seam_color,
+                            class_="internal-seam-notch-label",
+                        )
+                    )
 
     def _draw_notches(self, dwg: svgwrite.Drawing, group, item: _Placed) -> None:
         if not self.show_notches:

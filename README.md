@@ -48,6 +48,13 @@ sheet.save("pattern.svg")
   is built as a `FoldLine` offset parallel to the stitch line (following corners,
   fillets and curves) and rendered as a dotted `fold` line on sheets, tiled
   pages, fabric previews and the `FOLD_LINE` DXF layer.
+- **Internal seams**: `piece.add_internal_seam(points, kind="line"|"polyline"|
+  "spline"|"arc"|"arc3"|"parabola"|"catenary", label=..., notches=...)` adds
+  sewing/attachment guide curves inside a piece (no cut allowance). They are
+  rendered on sheets, tiled pages, fabric previews and SVG, exported to the DXF
+  `SEAM` layer, transformed with the piece and can be used in `match_seams()`
+  via `result.internal_seam_part(index)` (edge ↔ internal seam and internal ↔
+  internal seam matching, including matching notches).
 - **Rounded corners** by radius only: `corner_radius` / `corner_allowance` on a
   connection (or on `start`), including concave (reflex) corners and corners
   involving curves (line-curve and curve-curve: parabola, catenary, arc, biarc).
@@ -105,8 +112,8 @@ sheet.save("pattern.svg")
   dimensions without files or PDF dependencies. PDFs are rendered from
   in-memory SVG strings (no temporary files).
 - **DXF export**: `Sheet.to_dxf(...)` / `Sheet.save_dxf(path)` / `export_dxf(...)`
-  writes an ASCII DXF R12 with layers CUT, STITCH, NOTCH, FOLD, FOLD_LINE, DART
-  and LABEL, in project units with CAD y-up coordinates.
+  writes an ASCII DXF R12 with layers CUT, STITCH, NOTCH, FOLD, FOLD_LINE,
+  SEAM, DART and LABEL, in project units with CAD y-up coordinates.
 - **Fabric layout**: `layout_fabric(pieces, fabric_width, spacing=...,
   allow_rotation=True, lock_grainline=True, use_quantity=True)` places pieces
   in a strip of the given width (simple shelf packing, optional 90 degree

@@ -6,7 +6,7 @@ import math
 import warnings as _warnings
 from dataclasses import dataclass, field
 
-from .piece import BuildResult, NotchMark
+from .piece import BuildResult, InternalSeamNotch, NotchMark
 from .units import format_length, format_length_signed, to_mm
 
 
@@ -22,21 +22,44 @@ class SeamPart:
     """
 
     result: BuildResult
-    edge: int
+    edge: int | None = 0
     start: float = 0.0
     end: float = 1.0
     label: str | None = None
+    internal_seam: int | None = None
+
+    @classmethod
+    def from_internal_seam(
+        cls,
+        result: BuildResult,
+        seam: int,
+        start: float = 0.0,
+        end: float = 1.0,
+        label: str | None = None,
+    ) -> "SeamPart":
+        return cls(result, edge=None, start=start, end=end, label=label, internal_seam=seam)
 
     def __post_init__(self) -> None:
         if not isinstance(self.result, BuildResult):
             raise ValueError("SeamPart.result must be a BuildResult")
-        if isinstance(self.edge, bool) or not isinstance(self.edge, int):
-            raise ValueError("SeamPart.edge must be an integer edge index")
-        if not 0 <= self.edge < len(self.result.edges):
-            raise ValueError(
-                f"Edge index {self.edge} is out of range (piece '{self.result.name}' has "
-                f"{len(self.result.edges)} edges)"
-            )
+        if self.internal_seam is not None:
+            if self.edge is not None:
+                raise ValueError("SeamPart cannot specify both edge and internal_seam")
+            if isinstance(self.internal_seam, bool) or not isinstance(self.internal_seam, int):
+                raise ValueError("SeamPart.internal_seam must be an integer seam index")
+            if not 0 <= self.internal_seam < len(self.result.internal_seams):
+                raise ValueError(
+                    f"Internal seam index {self.internal_seam} is out of range (piece "
+                    f"'{self.result.name}' has {len(self.result.internal_seams)} internal seams)"
+                )
+        else:
+            if isinstance(self.edge, bool) or not isinstance(self.edge, int):
+                raise ValueError("SeamPart.edge must be an integer edge index")
+            if not 0 <= self.edge < len(self.result.edges):
+                raise ValueError(
+                    f"Edge index {self.edge} is out of range (piece '{self.result.name}' has "
+                    f"{len(self.result.edges)} edges)"
+                )
         start = float(self.start)
         end = float(self.end)
         if not math.isfinite(start) or not math.isfinite(end) or not 0.0 <= start < end <= 1.0:
@@ -47,17 +70,37 @@ class SeamPart:
             raise ValueError("SeamPart.label must be a string or None")
 
     @property
+    def is_internal(self) -> bool:
+        return self.internal_seam is not None
+
+    @property
     def edge_info(self):
+        if self.edge is None:
+            raise ValueError("SeamPart refers to an internal seam, not an outline edge")
         return self.result.edges[self.edge]
 
     @property
+    def internal_seam_info(self):
+        if self.internal_seam is None:
+            raise ValueError("SeamPart refers to an outline edge, not an internal seam")
+        return self.result.internal_seams[self.internal_seam]
+
+    @property
+    def target_info(self):
+        return self.internal_seam_info if self.is_internal else self.edge_info
+
+    @property
     def length(self) -> float:
-        """Stitch length of the selected edge part in millimetres."""
-        return (self.end - self.start) * self.edge_info.length
+        """Stitch length of the selected edge/internal seam part in millimetres."""
+        return (self.end - self.start) * self.target_info.length
 
     @property
     def name(self) -> str:
-        return self.label or f"{self.result.name}:{self.edge_info.letter}"
+        if self.label:
+            return self.label
+        if self.is_internal:
+            return f"{self.result.name}:{self.internal_seam_info.name}"
+        return f"{self.result.name}:{self.edge_info.letter}"
 
 
 @dataclass
@@ -66,10 +109,17 @@ class NotchPlacement:
 
     side: str
     result: BuildResult
-    edge: int
+    edge: int | None
     at: float
     offset: float
     label: str | None = None
+    internal_seam: int | None = None
+
+    @property
+    def target_name(self) -> str:
+        if self.internal_seam is not None:
+            return f"internal seam {self.result.internal_seams[self.internal_seam].name}"
+        return f"edge {self.result.edges[self.edge].letter}"
 
 
 @dataclass
@@ -83,7 +133,7 @@ class SeamNotchSuggestion:
         lines = []
         for placement in self.a:
             text = (
-                f"A: edge {placement.result.edges[placement.edge].letter} of '{placement.result.name}' "
+                f"A: {placement.target_name} of '{placement.result.name}' "
                 f"at {format_length(placement.offset, 2)} from the part start"
             )
             if placement.label:
@@ -91,7 +141,7 @@ class SeamNotchSuggestion:
             lines.append(text)
         for placement in self.b:
             text = (
-                f"B: edge {placement.result.edges[placement.edge].letter} of '{placement.result.name}' "
+                f"B: {placement.target_name} of '{placement.result.name}' "
                 f"at {format_length(placement.offset, 2)} from the part start"
             )
             if placement.label:
@@ -156,29 +206,44 @@ class SeamMatch:
             a_at = part_a.start + fraction * (part_a.end - part_a.start)
             b_at = part_b.start + fraction * (part_b.end - part_b.start)
             a_placements.append(
-                NotchPlacement("a", part_a.result, part_a.edge, a_at, fraction * part_a.length, label)
+                NotchPlacement(
+                    "a",
+                    part_a.result,
+                    part_a.edge,
+                    a_at,
+                    fraction * part_a.length,
+                    label,
+                    internal_seam=part_a.internal_seam,
+                )
             )
             b_placements.append(
-                NotchPlacement("b", part_b.result, part_b.edge, b_at, fraction * part_b.length, label)
+                NotchPlacement(
+                    "b",
+                    part_b.result,
+                    part_b.edge,
+                    b_at,
+                    fraction * part_b.length,
+                    label,
+                    internal_seam=part_b.internal_seam,
+                )
             )
         return SeamNotchSuggestion(a=a_placements, b=b_placements)
 
-    def add_notches(self, fractions=(0.5,), labels=None) -> tuple[list[NotchMark], list[NotchMark]]:
+    def add_notches(
+        self, fractions=(0.5,), labels=None
+    ) -> tuple[list[NotchMark | InternalSeamNotch], list[NotchMark | InternalSeamNotch]]:
         """Add the suggested notches to both parts and return the created marks."""
         suggestion = self.suggest_notches(fractions, labels)
-        marks_a = [
-            placement.result.add_notch(
-                placement.edge, at=min(max(placement.at, 0.0), 1.0), label=placement.label
-            )
-            for placement in suggestion.a
-        ]
-        marks_b = [
-            placement.result.add_notch(
-                placement.edge, at=min(max(placement.at, 0.0), 1.0), label=placement.label
-            )
-            for placement in suggestion.b
-        ]
-        return marks_a, marks_b
+
+        def add_one(placement: NotchPlacement):
+            at = min(max(placement.at, 0.0), 1.0)
+            if placement.internal_seam is not None:
+                return placement.result.add_internal_seam_notch(
+                    placement.internal_seam, at=at, label=placement.label
+                )
+            return placement.result.add_notch(placement.edge, at=at, label=placement.label)
+
+        return [add_one(p) for p in suggestion.a], [add_one(p) for p in suggestion.b]
 
 
 def match_seams(

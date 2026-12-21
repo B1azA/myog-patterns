@@ -311,6 +311,33 @@ class FabricLayout:
                         class_="hem-fold",
                     )
                 )
+            for seam in item.result.internal_seams:
+                pts = [(round(float(x), 3), round(float(y), 3)) for x, y in seam.points + shift]
+                group.add(
+                    dwg.polyline(
+                        pts,
+                        fill="none",
+                        stroke="#0f766e",
+                        stroke_width=0.4,
+                        stroke_dasharray="5,2,1.2,2",
+                        stroke_linejoin="round",
+                        stroke_linecap="round",
+                        class_="internal-seam",
+                    )
+                )
+                for notch in seam.notches:
+                    point = notch.point + shift
+                    start = point - notch.normal * 2.0
+                    end = point + notch.normal * 2.0
+                    group.add(
+                        dwg.line(
+                            start=(round(float(start[0]), 3), round(float(start[1]), 3)),
+                            end=(round(float(end[0]), 3), round(float(end[1]), 3)),
+                            stroke="#0f766e",
+                            stroke_width=0.35,
+                            class_="internal-seam-notch",
+                        )
+                    )
             center_x = 0.5 * float(item.low[0] + item.high[0]) + margin_mm
             center_y = 0.5 * float(item.low[1] + item.high[1]) + margin_mm
             group.add(

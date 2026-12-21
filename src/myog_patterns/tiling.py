@@ -335,6 +335,52 @@ def _render_tile(
                                 class_="hem-fold-label",
                             )
                         )
+        # internal seams
+        if getattr(sheet, "show_internal_seams", True):
+            seam_color = getattr(sheet, "internal_seam_color", "#0f766e")
+            for seam in result.internal_seams:
+                stroke_points(
+                    seam.points + shift,
+                    seam_color,
+                    0.4,
+                    dash="5,2,1.2,2",
+                    css_class="internal-seam",
+                )
+                if len(seam.points) >= 2 and seam.label:
+                    middle, tangent = _polyline_point(seam.points, 0.5)
+                    normal = left_normal(tangent)
+                    label_point = middle - normal * 2.6 + shift
+                    if _inside(label_point, tile_rect, pad=1.0):
+                        angle = math.degrees(math.atan2(float(tangent[1]), float(tangent[0])))
+                        if angle > 90.0 or angle < -90.0:
+                            angle += 180.0
+                        lx, ly = float(label_point[0]), float(label_point[1])
+                        group.add(
+                            dwg.text(
+                                seam.label,
+                                insert=(round(lx, 3), round(ly, 3)),
+                                text_anchor="middle",
+                                font_size="2.4",
+                                font_family="sans-serif",
+                                fill=seam_color,
+                                transform=f"rotate({angle:.2f} {lx:.2f} {ly:.2f})",
+                                class_="internal-seam-label",
+                            )
+                        )
+                for notch in seam.notches:
+                    point = notch.point + shift
+                    start = point - notch.normal * 2.0
+                    end = point + notch.normal * 2.0
+                    clipped = _clip_segment(start, end, tile_rect)
+                    if clipped is not None:
+                        _draw_polylines(
+                            group,
+                            dwg,
+                            [np.array(clipped)],
+                            seam_color,
+                            0.35,
+                            css_class="internal-seam-notch",
+                        )
         # notches
         if sheet.show_notches:
             notch_lists = [result.notches] + [hole.notches for hole in result.holes]

@@ -43,6 +43,7 @@ from .units import format_area, format_length, to_mm, unit_factor
 
 JoinStyle = Literal["miter", "bevel", "round"]
 Side = Literal["left", "right"]
+_INTERNAL_SEAM_KINDS = {"line", "polyline", "spline", "arc", "arc3", "parabola", "catenary"}
 
 
 def _input_point(value) -> np.ndarray:
@@ -222,6 +223,47 @@ class FoldLine:
 
 
 @dataclass
+class InternalSeamNotch:
+    """A notch mark evaluated on an internal seam line."""
+
+    seam: int
+    at: float
+    distance: float
+    point: np.ndarray
+    tangent: np.ndarray
+    normal: np.ndarray
+    label: str | None = None
+
+    def describe(self) -> str:
+        text = f"seam notch at {format_length(self.distance, 1)} ({self.at * 100:.0f}%)"
+        if self.label:
+            text += f" '{self.label}'"
+        return text
+
+
+@dataclass
+class InternalSeam:
+    """A sewing/attachment guide curve drawn inside a piece (no cut allowance)."""
+
+    index: int
+    kind: str
+    label: str | None
+    points: np.ndarray
+    length: float
+    notches: list[InternalSeamNotch] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return self.label or f"seam {self.index + 1}"
+
+    def describe(self) -> str:
+        text = f"internal seam {self.index + 1} [{self.kind}] length {format_length(self.length, 2)}"
+        if self.label:
+            text += f" '{self.label}'"
+        return text
+
+
+@dataclass
 class _CornerSpec:
     radius: float
     allowance: float | None = None
@@ -342,6 +384,7 @@ class BuildResult:
     darts: list[Dart] = field(default_factory=list)
     annotations: list[Annotation] = field(default_factory=list)
     fold_lines: list[FoldLine] = field(default_factory=list)
+    internal_seams: list[InternalSeam] = field(default_factory=list)
 
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
@@ -552,11 +595,60 @@ class BuildResult:
 
         return SeamPart(self, edge, start, end).length
 
+    def add_internal_seam_notch(
+        self,
+        seam: int,
+        *,
+        at: float | None = None,
+        distance: float | None = None,
+        label: str | None = None,
+    ) -> InternalSeamNotch:
+        """Add a notch mark to a built internal seam and return it."""
+        if isinstance(seam, bool) or not isinstance(seam, int) or not 0 <= seam < len(self.internal_seams):
+            raise ValueError(f"Internal seam index {seam!r} is out of range")
+        if (at is None) == (distance is None):
+            raise ValueError("add_internal_seam_notch() needs exactly one of 'at' or 'distance'")
+        info = self.internal_seams[seam]
+        if at is not None:
+            fraction = float(at)
+            if not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
+                raise ValueError(f"Notch 'at' must be a fraction between 0 and 1, got {at!r}")
+        else:
+            value = to_mm(float(distance))
+            if not math.isfinite(value) or value < 0.0 or value > info.length + 1e-7:
+                raise ValueError(
+                    f"notch at {distance!r} is outside internal seam '{info.name}' "
+                    f"(length {format_length(info.length, 2)})"
+                )
+            fraction = min(max(value / info.length, 0.0), 1.0)
+        if label is not None and not isinstance(label, str):
+            raise ValueError("Notch label must be a string or None")
+        point, tangent = _locate_on_polyline(info.points, fraction)
+        mark = InternalSeamNotch(
+            seam=seam,
+            at=fraction,
+            distance=fraction * info.length,
+            point=point,
+            tangent=tangent,
+            normal=left_normal(tangent),
+            label=label,
+        )
+        info.notches.append(mark)
+        return mark
+
     def seam_part(self, edge: int, start: float = 0.0, end: float = 1.0, label: str | None = None):
         """Return a `SeamPart` reference for seam matching and notch suggestions."""
         from .seams import SeamPart
 
         return SeamPart(self, edge, start, end, label)
+
+    def internal_seam_part(
+        self, seam: int, start: float = 0.0, end: float = 1.0, label: str | None = None
+    ):
+        """Return a `SeamPart` reference to an internal seam line."""
+        from .seams import SeamPart
+
+        return SeamPart.from_internal_seam(self, seam, start, end, label)
 
     def match_seam(
         self,
@@ -613,6 +705,7 @@ class BuildResult:
             darts=_copy.deepcopy(self.darts),
             annotations=_copy.deepcopy(self.annotations),
             fold_lines=_copy.deepcopy(self.fold_lines),
+            internal_seams=_copy.deepcopy(self.internal_seams),
         )
         values.update(overrides)
         return BuildResult(**values)
@@ -688,6 +781,32 @@ class BuildResult:
             )
             for line in self.fold_lines
         ]
+        new_internal_seams = []
+        for seam in self.internal_seams:
+            seam_notches = []
+            for mark in seam.notches:
+                tangent = tv(mark.tangent)
+                seam_notches.append(
+                    InternalSeamNotch(
+                        seam=seam.index,
+                        at=mark.at,
+                        distance=mark.distance,
+                        point=tp(mark.point),
+                        tangent=tangent,
+                        normal=left_normal(tangent),
+                        label=mark.label,
+                    )
+                )
+            new_internal_seams.append(
+                InternalSeam(
+                    index=seam.index,
+                    kind=seam.kind,
+                    label=seam.label,
+                    points=tp(seam.points),
+                    length=seam.length,
+                    notches=seam_notches,
+                )
+            )
         new_holes = [hole._transformed(point_fn, linear, name=hole.name) for hole in self.holes]
         new_darts = [
             Dart(
@@ -735,6 +854,7 @@ class BuildResult:
             darts=new_darts,
             annotations=new_annotations,
             fold_lines=new_fold_lines,
+            internal_seams=new_internal_seams,
         )
 
     def translated(self, dx: float, dy: float) -> "BuildResult":
@@ -965,6 +1085,7 @@ class BuildResult:
             darts=darts,
             warnings=list(self.warnings),
             fold_lines=_copy.deepcopy(self.fold_lines) + _copy.deepcopy(other.fold_lines),
+            internal_seams=_combine_internal_seams(self.internal_seams, other.internal_seams),
         )
 
     # -------------------------------------------------------------- report
@@ -1006,6 +1127,10 @@ class BuildResult:
             lines.append(f"  {dart.describe()}")
         for fold_line in self.fold_lines:
             lines.append(f"  {fold_line.describe()}")
+        for seam in self.internal_seams:
+            lines.append(f"  {seam.describe()}")
+            for mark in seam.notches:
+                lines.append(f"    {mark.describe()}")
         non_smooth = [joint for joint in self.joints if not joint.smooth]
         if non_smooth:
             described = ", ".join(
@@ -1210,6 +1335,113 @@ def _build_fold_lines(
     return lines
 
 
+def _combine_internal_seams(
+    first: list[InternalSeam], second: list[InternalSeam]
+) -> list[InternalSeam]:
+    combined: list[InternalSeam] = []
+    for seam in [*_copy.deepcopy(first), *_copy.deepcopy(second)]:
+        new_index = len(combined)
+        notches = [
+            InternalSeamNotch(
+                seam=new_index,
+                at=mark.at,
+                distance=mark.distance,
+                point=mark.point.copy(),
+                tangent=mark.tangent.copy(),
+                normal=mark.normal.copy(),
+                label=mark.label,
+            )
+            for mark in seam.notches
+        ]
+        combined.append(
+            InternalSeam(
+                index=new_index,
+                kind=seam.kind,
+                label=seam.label,
+                points=seam.points.copy(),
+                length=seam.length,
+                notches=notches,
+            )
+        )
+    return combined
+
+
+def _build_internal_seams(specs: list[dict[str, Any]], tolerance: float) -> list[InternalSeam]:
+    result: list[InternalSeam] = []
+    for index, spec in enumerate(specs):
+        kind = spec["kind"]
+        nodes = [np.asarray(node, dtype=float).copy() for node in spec["nodes"]]
+        params = spec.get("params", {})
+        label = spec.get("label")
+        try:
+            if kind == "line":
+                curve: Curve = Line(nodes[0], nodes[1])
+            elif kind == "polyline":
+                curve = rounded_polyline_curve(
+                    nodes, bend_radius=float(params.get("bend_radius", 0.0)), tol=tolerance
+                )
+            elif kind == "spline":
+                curve = spline_curve(nodes, tension=float(params.get("tension", 0.5)), tol=tolerance)
+            elif kind == "parabola":
+                curve = Parabola(nodes[0], nodes[1], float(params["sag"]), tolerance)
+            elif kind == "catenary":
+                curve = Catenary(nodes[0], nodes[1], float(params["sag"]), tolerance)
+            elif kind == "arc":
+                curve = arc_from_chord(
+                    nodes[0],
+                    nodes[1],
+                    params.get("radius"),
+                    side=params.get("side", "left"),
+                    large_arc=bool(params.get("large_arc", False)),
+                    tol=tolerance,
+                )
+            elif kind == "arc3":
+                curve = arc_through_points(nodes, tolerance)
+            else:
+                raise ValueError(f"unknown internal seam kind {kind!r}")
+        except ValueError as exc:
+            raise ValueError(f"internal seam {index + 1} ({kind}): {exc}") from exc
+        points = np.asarray(curve.points, dtype=float).copy()
+        length = float(curve.length)
+        if len(points) < 2 or length < 1e-9:
+            raise ValueError(f"internal seam {index + 1} ({kind}) has zero length")
+        marks: list[InternalSeamNotch] = []
+        for notch in spec.get("notches", []):
+            if notch.at is not None:
+                fraction = float(notch.at)
+            else:
+                distance_value = float(notch.distance)
+                if distance_value > length + 1e-7:
+                    raise ValueError(
+                        f"notch at {format_length(distance_value, 2)} is outside internal seam "
+                        f"{index + 1} (length {format_length(length, 2)})"
+                    )
+                fraction = min(max(distance_value / length, 0.0), 1.0)
+            point, tangent = _locate_on_polyline(points, fraction)
+            marks.append(
+                InternalSeamNotch(
+                    seam=index,
+                    at=fraction,
+                    distance=fraction * length,
+                    point=point,
+                    tangent=tangent,
+                    normal=left_normal(tangent),
+                    label=notch.label,
+                )
+            )
+        result.append(
+            InternalSeam(
+                index=index,
+                kind=kind,
+                label=label,
+                points=points,
+                length=length,
+                notches=marks,
+            )
+        )
+    return result
+
+
 class Piece:
     """Closed or open pattern piece described as a chain of points and connections.
 
@@ -1270,6 +1502,7 @@ class Piece:
         self._steps: list[_Step] = []
         self._closed = False
         self._holes: list[dict[str, Any]] = []
+        self._internal_seams: list[dict[str, Any]] = []
 
     # ----------------------------------------------------------- serialization
 
@@ -1364,6 +1597,91 @@ class Piece:
             }
         )
         return self
+
+    def add_internal_seam(
+        self,
+        points,
+        *,
+        kind: str = "line",
+        label: str | None = None,
+        notches=None,
+        bend_radius=0.0,
+        tension: float = 0.5,
+        sag=None,
+        radius=None,
+        side: str = "left",
+        large_arc: bool = False,
+    ) -> int:
+        """Add an internal sewing/attachment guide curve inside the piece.
+
+        Points are given in project units. `kind` is one of `line`, `polyline`,
+        `spline`, `arc`, `arc3`, `parabola`, `catenary`; the curve carries no
+        cut allowance. Returns the index of the new seam.
+        """
+        if kind not in _INTERNAL_SEAM_KINDS:
+            raise ValueError(
+                "internal seam kind must be one of " + ", ".join(sorted(_INTERNAL_SEAM_KINDS))
+            )
+        try:
+            raw_points = list(points)
+        except TypeError:
+            raise ValueError("internal seam points must be a sequence of (x, y) points") from None
+        nodes = [_input_point(point) for point in raw_points]
+        if len(nodes) < 2:
+            raise ValueError("internal seam needs at least two points")
+        required = {"line": 2, "arc": 2, "parabola": 2, "catenary": 2, "arc3": 3}
+        if kind in required and len(nodes) != required[kind]:
+            raise ValueError(f"internal seam kind {kind!r} needs exactly {required[kind]} points")
+        params: dict[str, Any] = {}
+        if kind == "polyline":
+            value = to_mm(float(bend_radius))
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError("polyline bend radius must be a non-negative finite length")
+            params["bend_radius"] = value
+        elif kind == "spline":
+            value = float(tension)
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError("spline tension must be between 0 and 1")
+            params["tension"] = value
+        elif kind in ("parabola", "catenary"):
+            if sag is None:
+                raise ValueError(f"{kind} internal seam requires sag")
+            value = to_mm(float(sag))
+            if not math.isfinite(value):
+                raise ValueError("internal seam sag must be a finite length")
+            params["sag"] = value
+        elif kind == "arc":
+            if radius is not None:
+                value = to_mm(float(radius))
+                if not math.isfinite(value) or value <= 0.0:
+                    raise ValueError("arc radius must be a positive length")
+                params["radius"] = value
+            else:
+                params["radius"] = None
+            if side not in ("left", "right"):
+                raise ValueError("arc side must be 'left' or 'right'")
+            if not isinstance(large_arc, bool):
+                raise ValueError("large_arc must be True or False")
+            params["side"] = side
+            params["large_arc"] = large_arc
+        if label is not None and not isinstance(label, str):
+            raise ValueError("internal seam label must be a string or None")
+        clean_label = label.strip() if isinstance(label, str) and label.strip() else None
+        notch_list = _normalize_notches(notches)
+        # Reject consecutive duplicate nodes early (curves need non-zero segments).
+        for a, b in zip(nodes, nodes[1:]):
+            if norm(b - a) < 1e-9:
+                raise ValueError("internal seam points must not repeat consecutively")
+        self._internal_seams.append(
+            {
+                "kind": kind,
+                "label": clean_label,
+                "nodes": tuple(node.copy() for node in nodes),
+                "params": params,
+                "notches": notch_list,
+            }
+        )
+        return len(self._internal_seams) - 1
 
     def start(self, point, *, corner_radius=None, corner_allowance=None) -> "Piece":
         if self._start is not None:
@@ -2163,6 +2481,7 @@ class Piece:
                 hole_results.append(hole_result)
                 warnings.extend(f"hole '{hole_result.label}': {w}" for w in hole_result.warnings)
 
+        internal_seams = _build_internal_seams(self._internal_seams, self.tolerance)
         return BuildResult(
             name=result_name,
             label=result_label,
@@ -2184,6 +2503,7 @@ class Piece:
             grainline=self.grainline,
             holes=hole_results,
             fold_lines=fold_lines,
+            internal_seams=internal_seams,
         )
 
     def mirror_join(self, axis: str = "x", at: float = 0.0) -> BuildResult:

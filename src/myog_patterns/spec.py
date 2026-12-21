@@ -32,6 +32,7 @@ _TOP_LEVEL_KEYS = {
     "points",
     "start",
     "connections",
+    "internal_seams",
     "holes",
     "operations",
     "annotations",
@@ -62,6 +63,16 @@ _PARAMS_BY_TYPE = {
     "close": set(),
 }
 _OPERATION_TYPES = {"add_notch", "add_dart", "mirror_join", "mirror", "rotate", "translate", "rename"}
+_INTERNAL_SEAM_TYPES = {"line", "polyline", "spline", "arc", "arc3", "parabola", "catenary"}
+_INTERNAL_SEAM_PARAMS = {
+    "line": set(),
+    "polyline": {"bend_radius"},
+    "spline": {"tension"},
+    "arc": {"radius", "side", "large_arc"},
+    "arc3": set(),
+    "parabola": {"sag"},
+    "catenary": {"sag"},
+}
 
 
 class PieceSpecError(ValueError):
@@ -211,6 +222,9 @@ def _read_spec(spec: Any, path: str | None) -> dict[str, Any]:
     points = _mapping(data.get("points"), _p(base, "points"), what="points")
     start = _mapping(data.get("start"), _p(base, "start"), what="start")
     connections = _list(data.get("connections"), _p(base, "connections"), what="connections")
+    internal_seams = _list(
+        data.get("internal_seams", []), _p(base, "internal_seams"), what="internal seams"
+    )
     holes = _list(data.get("holes", []), _p(base, "holes"), what="holes")
     operations = _list(data.get("operations", []), _p(base, "operations"), what="operations")
     annotations = _list(data.get("annotations", []), _p(base, "annotations"), what="annotations")
@@ -223,6 +237,7 @@ def _read_spec(spec: Any, path: str | None) -> dict[str, Any]:
         "points": points,
         "start": start,
         "connections": connections,
+        "internal_seams": internal_seams,
         "holes": holes,
         "operations": operations,
         "annotations": annotations,
@@ -516,6 +531,60 @@ def _build_piece(data: dict[str, Any], path: str) -> Piece:
         except ValueError as exc:
             _fail(str(exc), cpath)
 
+    for index, raw in enumerate(data.get("internal_seams", [])):
+        spath = _p(base, f"internal_seams[{index}]")
+        seam = _mapping(raw, spath, what="internal seam")
+        _check_keys(seam, {"kind", "label", "nodes", "params", "notches"}, spath)
+        kind = seam.get("kind")
+        if kind not in _INTERNAL_SEAM_TYPES:
+            _fail(f"unknown internal seam kind {kind!r}", f"{spath}.kind")
+        seam_label = _optional_text(seam.get("label"), f"{spath}.label", name="label")
+        raw_nodes = _list(seam.get("nodes"), f"{spath}.nodes", what="nodes")
+        if len(raw_nodes) < 2:
+            _fail("internal seam needs at least two nodes", f"{spath}.nodes")
+        nodes = [
+            _point(node, f"{spath}.nodes[{node_index}]", name="node")
+            for node_index, node in enumerate(raw_nodes)
+        ]
+        params_raw = seam.get("params", {})
+        params = _mapping(params_raw, f"{spath}.params", what="params")
+        _check_keys(params, _INTERNAL_SEAM_PARAMS[kind], f"{spath}.params")
+        notches = _parse_notches(seam.get("notches"), f"{spath}.notches")
+        kwargs: dict[str, Any] = {"kind": kind, "label": seam_label, "notches": notches}
+        if kind == "polyline":
+            bend = params.get("bend_radius", 0.0)
+            kwargs["bend_radius"] = _number(
+                bend, f"{spath}.params.bend_radius", name="bend_radius", nonnegative=True
+            )
+        elif kind == "spline":
+            tension = params.get("tension", 0.5)
+            tension_value = _number(tension, f"{spath}.params.tension", name="tension")
+            if not 0.0 <= tension_value <= 1.0:
+                _fail("tension must be between 0 and 1", f"{spath}.params.tension")
+            kwargs["tension"] = tension_value
+        elif kind in ("parabola", "catenary"):
+            if "sag" not in params:
+                _fail("params.sag is required", f"{spath}.params")
+            kwargs["sag"] = _number(params["sag"], f"{spath}.params.sag", name="sag")
+        elif kind == "arc":
+            raw_radius = params.get("radius")
+            radius = (
+                None
+                if raw_radius is None
+                else _number(raw_radius, f"{spath}.params.radius", name="radius", positive=True)
+            )
+            side = params.get("side", "left")
+            if side not in ("left", "right"):
+                _fail("side must be 'left' or 'right'", f"{spath}.params.side")
+            large_arc = _bool(
+                params.get("large_arc", False), f"{spath}.params.large_arc", name="large_arc"
+            )
+            kwargs.update({"radius": radius, "side": side, "large_arc": large_arc})
+        try:
+            piece.add_internal_seam(nodes, **kwargs)
+        except ValueError as exc:
+            _fail(str(exc), spath)
+
     holes_raw = data["holes"]
     for index, raw in enumerate(holes_raw):
         hpath = _p(base, f"holes[{index}]")
@@ -806,6 +875,37 @@ def piece_to_spec(piece: Piece) -> dict[str, Any]:
             }
         )
 
+    internal_seams_out = []
+    for seam in piece._internal_seams:
+        kind = seam["kind"]
+        params_out: dict[str, Any] = {}
+        if kind == "polyline":
+            params_out["bend_radius"] = float(seam["params"].get("bend_radius", 0.0))
+        elif kind == "spline":
+            params_out["tension"] = float(seam["params"].get("tension", 0.5))
+        elif kind in ("parabola", "catenary"):
+            params_out["sag"] = float(seam["params"]["sag"])
+        elif kind == "arc":
+            radius_value = seam["params"].get("radius")
+            params_out["radius"] = None if radius_value is None else float(radius_value)
+            params_out["side"] = str(seam["params"].get("side", "left"))
+            params_out["large_arc"] = bool(seam["params"].get("large_arc", False))
+        notches_out = []
+        for notch in seam["notches"]:
+            if notch.at is not None:
+                notches_out.append({"at": float(notch.at), "distance": None, "label": notch.label})
+            else:
+                notches_out.append({"at": None, "distance": float(notch.distance), "label": notch.label})
+        internal_seams_out.append(
+            {
+                "kind": kind,
+                "label": seam["label"],
+                "nodes": [[float(node[0]), float(node[1])] for node in seam["nodes"]],
+                "params": params_out,
+                "notches": notches_out,
+            }
+        )
+
     holes = []
     for hole in piece._holes:
         contour: Piece = hole["contour"]
@@ -842,6 +942,7 @@ def piece_to_spec(piece: Piece) -> dict[str, Any]:
         "points": points,
         "start": start_spec,
         "connections": connections,
+        "internal_seams": internal_seams_out,
         "holes": holes,
         "operations": [],
         "annotations": [],
