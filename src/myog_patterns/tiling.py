@@ -628,6 +628,15 @@ def _render_tile(
                     )
         dwg.add(group)
 
+    if getattr(sheet, "_placed_notes", None):
+        notes_clip = dwg.clipPath(id=f"tile_notes_clip_{page_number}")
+        notes_clip.add(dwg.rect(insert=(margin, margin), size=(tile_w, tile_h)))
+        dwg.defs.add(notes_clip)
+        notes_group = dwg.g(clip_path=f"url(#tile_notes_clip_{page_number})")
+        for note in sheet._placed_notes:
+            sheet._draw_note(dwg, notes_group, note, offset=content_shift)
+        dwg.add(notes_group)
+
     # ---- footer: calibration square and legend (clipped like the content) --
     if sheet.calibration_square:
         footer_top = sheet.margin + (sheet_height - sheet.margin * 2.0 - sheet._calibration_size()) + content_shift[1]

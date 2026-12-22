@@ -63,6 +63,12 @@ sheet.save("pattern.svg")
   Set `Piece(..., miter_unequal_allowances=True)` to extend adjacent offset
   lines to their intersection (miter) even when their allowances differ – useful
   when a wide folded hem meets a narrow seam allowance at a corner.
+- **Notes and checklists on sheets**: `sheet.add_note(title, items, position=(x, y),
+  checklist=False, font_size=..., width=..., line_height=..., color=...,
+  rotation=..., show_title=...)` places a wrapped bullet or checkbox list at an
+  explicit sheet position. Notes participate in sheet layout bounds (automatic
+  sheets grow, fixed sheets clip), render in SVG/PDF/tiled output and support
+  `(text, checked)` items for checklists.
 - **Holes and windows**: `Piece.add_hole(contour, allowance=..., label=...)`
   with a closed `Piece` or a point polygon; the hole cut line is offset inward.
 - **Darts**: `result.add_dart(edge=..., at/distance=..., width=..., depth/apex=...)`

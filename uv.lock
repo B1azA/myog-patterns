@@ -478,7 +478,7 @@ wheels = [
 
 [[package]]
 name = "myog-patterns"
-version = "0.0.15"
+version = "0.0.16"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },

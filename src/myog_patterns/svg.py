@@ -97,6 +97,105 @@ class _PlacementSpec:
     mirror: bool = False
 
 
+@dataclass
+class _NoteLine:
+    kind: str  # "title", "first", "continuation"
+    text: str
+    checked: bool = False
+    size: float = 4.0
+    height: float = 5.0
+
+
+@dataclass
+class _NoteSpec:
+    title: str
+    items: list[tuple[str, bool]]
+    checklist: bool
+    show_title: bool
+    font_size: float
+    width: float
+    line_height: float
+    color: str
+    x: float
+    y: float
+    rotation: float
+    lines: list[_NoteLine]
+    height: float
+    gap_after_title: float
+
+
+@dataclass
+class _PlacedNote:
+    index: int
+    spec: _NoteSpec
+    anchor: np.ndarray
+    low: np.ndarray
+    high: np.ndarray
+
+
+def _wrap_note_text(text: str, max_width: float, font_size: float, ratio: float = 0.56) -> list[str]:
+    """Wrap a single note line into lines that fit the requested width."""
+    clean = " ".join(str(text).split())
+    if not clean:
+        return [""]
+    char_width = max(font_size * ratio, 1e-6)
+    max_chars = max(1, int(max_width / char_width))
+    words = clean.split(" ")
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        while len(word) > max_chars:
+            if current:
+                lines.append(current)
+                current = ""
+            lines.append(word[:max_chars])
+            word = word[max_chars:]
+        candidate = word if not current else f"{current} {word}"
+        if len(candidate) <= max_chars:
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            current = word
+    if current or not lines:
+        lines.append(current)
+    return lines
+
+
+def _build_note_lines(
+    title: str,
+    items: list[tuple[str, bool]],
+    *,
+    font_size: float,
+    width: float,
+    line_height: float,
+    show_title: bool,
+) -> tuple[list[_NoteLine], float, float]:
+    title_size = font_size * 1.25
+    lines: list[_NoteLine] = []
+    if show_title and title.strip():
+        for text in _wrap_note_text(title, width, title_size, 0.58):
+            lines.append(_NoteLine("title", text, False, title_size, title_size * line_height * 1.08))
+    title_count = len(lines)
+    for raw_text, checked in items:
+        wrapped = _wrap_note_text(raw_text, max(width - font_size * 1.25, font_size), font_size, 0.56)
+        for index, text in enumerate(wrapped):
+            lines.append(
+                _NoteLine(
+                    "first" if index == 0 else "continuation",
+                    text,
+                    bool(checked),
+                    font_size,
+                    font_size * line_height,
+                )
+            )
+    gap = font_size * 0.45 if title_count > 0 and len(lines) > title_count else 0.0
+    height = sum(line.height for line in lines) + gap
+    if not lines:
+        height = font_size * line_height
+    return lines, height, gap
+
+
 class Sheet:
     """Places pattern pieces in a grid and renders them to an SVG sheet (mm units)."""
 
@@ -171,6 +270,8 @@ class Sheet:
         self.fold_color = fold_color
         self._results: list[BuildResult] = []
         self._placements: list[_PlacementSpec | None] = []
+        self._notes: list[_NoteSpec] = []
+        self._placed_notes: list[_PlacedNote] = []
 
     @staticmethod
     def _validate_placement(position, rotation, mirror) -> _PlacementSpec:
@@ -243,6 +344,100 @@ class Sheet:
         self._placements.append(spec)
         return result
 
+    def add_note(
+        self,
+        title: str = "",
+        items=None,
+        *,
+        position: tuple[float, float] = (0.0, 0.0),
+        rotation: float = 0.0,
+        checklist: bool = False,
+        show_title: bool = True,
+        font_size: float | None = None,
+        width: float | None = None,
+        line_height: float = 1.35,
+        color: str = "#222222",
+    ) -> None:
+        """Place a bullet or checklist note block at an explicit sheet position.
+
+        ``position`` is the top-left anchor in project units (the same coordinate
+        system as manual piece placements). ``items`` accepts strings or
+        ``(text, checked)`` pairs. ``font_size`` and ``width`` are lengths in the
+        project unit; rotation is clockwise in degrees around the anchor.
+        """
+        if not isinstance(title, str):
+            raise ValueError("note title must be a string")
+        if not isinstance(checklist, bool):
+            raise ValueError("note checklist must be True or False")
+        if not isinstance(show_title, bool):
+            raise ValueError("note show_title must be True or False")
+        try:
+            raw_items = list(items or [])
+        except TypeError:
+            raise ValueError("note items must be a sequence") from None
+        parsed_items: list[tuple[str, bool]] = []
+        for item in raw_items:
+            if isinstance(item, (tuple, list)) and len(item) == 2:
+                text, checked = item
+                parsed_items.append((str(text), bool(checked)))
+            else:
+                parsed_items.append((str(item), False))
+        if isinstance(rotation, bool) or not isinstance(rotation, (int, float)):
+            raise ValueError("note rotation must be a finite number of degrees")
+        rotation_value = float(rotation)
+        if not math.isfinite(rotation_value):
+            raise ValueError("note rotation must be a finite number of degrees")
+        font_mm = 4.0 if font_size is None else to_mm(float(font_size))
+        width_mm = 80.0 if width is None else to_mm(float(width))
+        line_height_value = float(line_height)
+        if not math.isfinite(font_mm) or font_mm <= 0.0:
+            raise ValueError("note font_size must be a positive length")
+        if not math.isfinite(width_mm) or width_mm <= 0.0:
+            raise ValueError("note width must be a positive length")
+        if not math.isfinite(line_height_value) or line_height_value <= 0.0:
+            raise ValueError("note line_height must be a positive number")
+        if not isinstance(color, str) or not color.strip():
+            raise ValueError("note color must be a non-empty string")
+        try:
+            values = list(position)
+        except TypeError:
+            raise ValueError("note position must be a pair (x, y)") from None
+        if len(values) != 2:
+            raise ValueError("note position must be a pair (x, y)")
+        x_mm = to_mm(float(values[0]))
+        y_mm = to_mm(float(values[1]))
+        lines, height, gap = _build_note_lines(
+            title.strip(),
+            parsed_items,
+            font_size=font_mm,
+            width=width_mm,
+            line_height=line_height_value,
+            show_title=show_title,
+        )
+        self._notes.append(
+            _NoteSpec(
+                title=title.strip(),
+                items=parsed_items,
+                checklist=checklist,
+                show_title=show_title,
+                font_size=font_mm,
+                width=width_mm,
+                line_height=line_height_value,
+                color=color.strip(),
+                x=x_mm,
+                y=y_mm,
+                rotation=rotation_value,
+                lines=lines,
+                height=height,
+                gap_after_title=gap,
+            )
+        )
+
+    @property
+    def placed_notes(self) -> list[_PlacedNote]:
+        """Notes positioned in sheet coordinates (available after ``_layout()``)."""
+        return list(self._placed_notes)
+
     @property
     def manual_layout(self) -> bool:
         """True when pieces were added with explicit positions."""
@@ -269,6 +464,18 @@ class Sheet:
         oriented_low, oriented_high = oriented.bounds
         return oriented, oriented_low, oriented_high
 
+    @staticmethod
+    def _note_bounds(spec: _NoteSpec) -> tuple[np.ndarray, np.ndarray]:
+        angle = math.radians(spec.rotation)
+        cosine, sine = math.cos(angle), math.sin(angle)
+        corners = np.array(
+            [(0.0, 0.0), (spec.width, 0.0), (spec.width, spec.height), (0.0, spec.height)],
+            dtype=float,
+        )
+        rot = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
+        points = corners @ rot.T + np.array([spec.x, spec.y], dtype=float)
+        return points.min(axis=0), points.max(axis=0)
+
     def _manual_layout(self) -> tuple[list[_Placed], float, float, float, float]:
         prepared: list[tuple[BuildResult, np.ndarray, np.ndarray, float, float]] = []
         min_x = 0.0
@@ -290,6 +497,14 @@ class Sheet:
             min_y = min(min_y, spec.y)
             max_x = max(max_x, spec.x + extent_width)
             max_y = max(max_y, spec.y + extent_height)
+        note_bounds: list[tuple[np.ndarray, np.ndarray]] = []
+        for note_spec in self._notes:
+            note_low, note_high = self._note_bounds(note_spec)
+            note_bounds.append((note_low, note_high))
+            min_x = min(min_x, float(note_low[0]))
+            min_y = min(min_y, float(note_low[1]))
+            max_x = max(max_x, float(note_high[0]))
+            max_y = max(max_y, float(note_high[1]))
 
         # Explicit x/y are measured from a fixed logical content origin; on an
         # auto-sized sheet the content grows in all directions when placements
@@ -298,6 +513,7 @@ class Sheet:
         content_width = max_x - min_x
         content_height = max_y - min_y
         placed: list[_Placed] = []
+        placed_notes: list[_PlacedNote] = []
         if self.fixed_width is not None:
             assert self.fixed_height is not None
             for oriented, low, high, x_mm, y_mm in prepared:
@@ -306,6 +522,19 @@ class Sheet:
                     dtype=float,
                 )
                 placed.append(_Placed(result=oriented, shift=shift, low=low, high=high))
+            for note_index, (note_spec, (note_low, note_high)) in enumerate(
+                zip(self._notes, note_bounds)
+            ):
+                placed_notes.append(
+                    _PlacedNote(
+                        index=note_index,
+                        spec=note_spec,
+                        anchor=np.array([note_spec.x, note_spec.y], dtype=float),
+                        low=note_low,
+                        high=note_high,
+                    )
+                )
+            self._placed_notes = placed_notes
             return placed, self.fixed_width, self.fixed_height, content_width, content_height
 
         for oriented, low, high, x_mm, y_mm in prepared:
@@ -317,6 +546,20 @@ class Sheet:
                 dtype=float,
             )
             placed.append(_Placed(result=oriented, shift=shift, low=low, high=high))
+        note_shift = np.array([self.margin - min_x, self.margin - min_y], dtype=float)
+        for note_index, (note_spec, (note_low, note_high)) in enumerate(
+            zip(self._notes, note_bounds)
+        ):
+            placed_notes.append(
+                _PlacedNote(
+                    index=note_index,
+                    spec=note_spec,
+                    anchor=np.array([note_spec.x, note_spec.y], dtype=float) + note_shift,
+                    low=note_low + note_shift,
+                    high=note_high + note_shift,
+                )
+            )
+        self._placed_notes = placed_notes
 
         sheet_width = self.margin * 2.0 + content_width
         footer = self._calibration_size() if self.calibration_square else 0.0
@@ -332,13 +575,19 @@ class Sheet:
         Returns (placed, sheet_width, sheet_height, content_width, content_height).
         """
         count = len(self._results)
+        has_notes = bool(self._notes)
         if count == 0:
+            if has_notes:
+                return self._manual_layout()
             if self.fixed_width is not None:
                 assert self.fixed_height is not None
                 return [], self.fixed_width, self.fixed_height, 0.0, 0.0
             raise ValueError("Sheet has no pieces; call add() first")
         if self.manual_layout:
             return self._manual_layout()
+        if has_notes:
+            raise ValueError("Sheet.add_note() requires explicit piece positions (or an empty/fixed sheet)")
+        self._placed_notes = []
         cols = count if self.columns is None else min(self.columns, count)
         rows = int(math.ceil(count / cols))
 
@@ -419,7 +668,9 @@ class Sheet:
 
         for item in placed:
             self._draw_piece(dwg, item, clip_path=f"url(#{clip_id})" if clip_id else None)
-        if self.calibration_square and (placed or not fixed):
+        for note in self._placed_notes:
+            self._draw_note(dwg, dwg, note, clip_path=f"url(#{clip_id})" if clip_id else None)
+        if self.calibration_square and (placed or self._placed_notes or not fixed):
             if fixed:
                 footer_top = sheet_height - self.margin - self._calibration_size()
             else:
@@ -534,6 +785,103 @@ class Sheet:
     def save_json(self, path: str | Path, *, fabric_width: float | None = None, **kwargs) -> Path:
         """Write the overview table as JSON (see `Sheet.overview`)."""
         return self.overview(fabric_width=fabric_width, **kwargs).save_json(path)
+
+    def _draw_note(
+        self,
+        dwg,
+        parent,
+        note: _PlacedNote,
+        *,
+        offset: np.ndarray | None = None,
+        clip_path: str | None = None,
+    ) -> None:
+        spec = note.spec
+        anchor = note.anchor if offset is None else note.anchor + offset
+        attributes = {
+            "id": f"note_{note.index}",
+            "class_": "sheet-note",
+            "transform": (
+                f"translate({float(anchor[0]):.3f} {float(anchor[1]):.3f}) "
+                f"rotate({spec.rotation:g})"
+            ),
+        }
+        if clip_path:
+            attributes["clip-path"] = clip_path
+        group = dwg.g(**attributes)
+        font_size = spec.font_size
+        title_count = sum(1 for line in spec.lines if line.kind == "title")
+        cursor = 0.0
+        for line_index, line in enumerate(spec.lines):
+            if line_index == title_count and spec.gap_after_title > 0.0:
+                cursor += spec.gap_after_title
+            baseline = cursor + line.size * 0.92
+            if line.kind == "title":
+                group.add(
+                    dwg.text(
+                        line.text,
+                        insert=(0.0, round(baseline, 3)),
+                        font_size=str(line.size),
+                        font_weight="bold",
+                        font_family="sans-serif",
+                        fill=spec.color,
+                        class_="note-title",
+                    )
+                )
+            else:
+                if line.kind == "first":
+                    if spec.checklist:
+                        box = font_size * 0.78
+                        box_y = cursor + (line.height - box) / 2.0
+                        group.add(
+                            dwg.rect(
+                                insert=(0.0, round(box_y, 3)),
+                                size=(round(box, 3), round(box, 3)),
+                                fill="none",
+                                stroke=spec.color,
+                                stroke_width=round(font_size * 0.07, 3),
+                                class_="note-checkbox",
+                            )
+                        )
+                        if line.checked:
+                            group.add(
+                                dwg.polyline(
+                                    points=[
+                                        (round(box * 0.2, 3), round(box_y + box * 0.52, 3)),
+                                        (round(box * 0.43, 3), round(box_y + box * 0.76, 3)),
+                                        (round(box * 0.83, 3), round(box_y + box * 0.24, 3)),
+                                    ],
+                                    fill="none",
+                                    stroke=spec.color,
+                                    stroke_width=round(font_size * 0.1, 3),
+                                    stroke_linecap="round",
+                                    stroke_linejoin="round",
+                                    class_="note-check",
+                                )
+                            )
+                    else:
+                        group.add(
+                            dwg.circle(
+                                center=(round(font_size * 0.32, 3), round(cursor + line.height * 0.5, 3)),
+                                r=round(font_size * 0.1, 3),
+                                fill=spec.color,
+                                class_="note-bullet",
+                            )
+                        )
+                indent = font_size * 1.25 if line.kind == "first" else font_size * 1.25
+                if line.kind == "first" and not spec.checklist:
+                    indent = font_size * 1.05
+                group.add(
+                    dwg.text(
+                        line.text,
+                        insert=(round(indent, 3), round(baseline, 3)),
+                        font_size=str(line.size),
+                        font_family="sans-serif",
+                        fill=spec.color,
+                        class_="note-text",
+                    )
+                )
+            cursor += line.height
+        parent.add(group)
 
     def _draw_piece(self, dwg: svgwrite.Drawing, item: _Placed, *, clip_path: str | None = None) -> None:
         result = item.result

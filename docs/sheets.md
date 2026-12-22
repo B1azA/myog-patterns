@@ -245,3 +245,21 @@ sheet.save("a4_sheet.svg")
 
 `sheet._layout()` still returns the fixed dimensions, so tiled printing and
 exports use the same page bounds.
+
+## Notes and checklists
+
+Use `sheet.add_note(...)` to add a wrapped bullet or checklist block at an
+explicit sheet position in project units. Notes are included in automatic
+sheet bounds and clipped on fixed sheets, and they render in SVG, PDF and
+tiled print output.
+
+```python
+sheet.add_note(
+    "Packing list",
+    ["Tent", "Stakes", ("Stove", True)],
+    position=(10, 10),
+    checklist=True,
+    font_size=4,
+    width=80,
+)
+```
