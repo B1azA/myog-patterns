@@ -242,3 +242,47 @@ def test_export_dxf_top_level_and_validation(tmp_path):
     assert "\n1\nP\n" in text
     with pytest.raises(TypeError, match="export_dxf"):
         export_dxf(["not a piece"], tmp_path / "bad.dxf")
+
+
+def test_tiled_print_trim_guides_only_on_right_and_bottom_shared_edges() -> None:
+    sheet = Sheet(width=420, height=400)
+    sheet.add(
+        Piece("p").start((0, 0)).line_to((20, 0), allowance=0).line_to((20, 10), allowance=0).close(allowance=0),
+        position=(10, 10),
+    )
+    pages = sheet.render_tiled_pages(page="A4", orientation="portrait")
+    plan_columns = max(page.column for page in pages) + 1
+    plan_rows = max(page.row for page in pages) + 1
+    assert plan_columns >= 2 and plan_rows >= 2
+
+    def attr(line: str, name: str) -> float:
+        match = re.search(rf'{name}="([^"]+)"', line)
+        assert match is not None, line
+        return float(match.group(1))
+
+    for page in pages:
+        svg = page.svg or ""
+        expect_vertical = page.column < plan_columns - 1
+        expect_horizontal = page.row < plan_rows - 1
+        assert svg.count('class="trim-cut"') == int(expect_vertical) + int(expect_horizontal), (
+            page.index,
+            page.column,
+            page.row,
+        )
+        assert svg.count('class="trim-scissors"') == int(expect_vertical) + int(expect_horizontal)
+        cut_lines = re.findall(r'<line[^>]*class="trim-cut"[^>]*/>', svg)
+        for line in cut_lines:
+            x1, x2, y1, y2 = attr(line, "x1"), attr(line, "x2"), attr(line, "y1"), attr(line, "y2")
+            vertical_right = x1 == x2 == pytest.approx(200.0) and (y1, y2) == (pytest.approx(10.0), pytest.approx(287.0))
+            horizontal_bottom = y1 == y2 == pytest.approx(287.0) and (x1, x2) == (pytest.approx(10.0), pytest.approx(200.0))
+            assert vertical_right or horizontal_bottom, line
+    # A single-page sheet needs no trim guides at all.
+    single_sheet = Sheet(width=180, height=240)
+    single_sheet.add(
+        Piece("p").start((0, 0)).line_to((20, 0), allowance=0).line_to((20, 10), allowance=0).close(allowance=0),
+        position=(10, 10),
+    )
+    single = single_sheet.render_tiled_pages(page="A4", orientation="portrait")
+    assert len(single) == 1
+    assert 'class="trim-cut"' not in (single[0].svg or "")
+    assert 'class="trim-scissors"' not in (single[0].svg or "")

@@ -191,6 +191,25 @@ def _draw_polylines(container, dwg, polylines, stroke, width, dash=None, css_cla
         container.add(dwg.polyline(**attributes))
 
 
+def _add_scissors(dwg, container, x: float, y: float, angle: float, color: str) -> None:
+    """Draw a small vector scissors symbol beside a trim guide line."""
+    group = dwg.g(
+        class_="trim-scissors",
+        transform=f"translate({x:.3f} {y:.3f}) rotate({angle:g})",
+    )
+    stroke = dict(stroke=color, stroke_width=0.28, stroke_linecap="round", fill="none")
+    # Blades cross at the pivot (0, 0) and point towards negative x.
+    group.add(dwg.line(start=(-3.0, -1.2), end=(1.2, 0.48), **stroke))
+    group.add(dwg.line(start=(-3.0, 1.2), end=(1.2, -0.48), **stroke))
+    # Pivot and the two finger rings.
+    group.add(dwg.circle(center=(0.0, 0.0), r=0.3, fill=color, stroke="none"))
+    group.add(dwg.circle(center=(1.95, 1.0), r=0.68, **stroke))
+    group.add(dwg.circle(center=(1.95, -1.0), r=0.68, **stroke))
+    group.add(dwg.line(start=(1.2, 0.48), end=(1.45, 0.72), **stroke))
+    group.add(dwg.line(start=(1.2, -0.48), end=(1.45, -0.72), **stroke))
+    container.add(group)
+
+
 def _metadata_lines(result) -> list[tuple[str, float, str, str]]:
     lines: list[tuple[str, float, str, str]] = [(result.label, 4.0, "normal", "#222222")]
     size = result.size
@@ -588,10 +607,10 @@ def _render_tile(
                     )
         # length table
         if sheet.show_length_table:
-            rows = _table_rows(result)
+            table_rows = _table_rows(result)
             x = float(low[0])
             baseline = float(high[1]) + TABLE_TOP_GAP + TABLE_FONT_SIZE
-            for row_index_local, row in enumerate(rows):
+            for row_index_local, row in enumerate(table_rows):
                 y = baseline + row_index_local * TABLE_ROW_HEIGHT
                 if not _inside((x, y), tile_rect, pad=0.5):
                     continue
@@ -691,6 +710,51 @@ def _render_tile(
         frame.add(
             dwg.line(start=(mx, my - 2.0), end=(mx, my + 2.0), stroke="#000000", stroke_width=0.2, class_="reg-mark")
         )
+    # Trim/cut guides: only on the right and bottom edges that border another
+    # page, so every shared seam has a guide on just one of the two pages.
+    trim_color = "#b91c1c"
+    trim_offset = margin * 0.5 if margin >= 4.0 else -3.0
+    if column_index < columns - 1:
+        cut_x = margin + tile_w
+        frame.add(
+            dwg.line(
+                start=(round(cut_x, 3), round(margin, 3)),
+                end=(round(cut_x, 3), round(margin + tile_h, 3)),
+                stroke=trim_color,
+                stroke_width=0.3,
+                stroke_dasharray="3,2",
+                class_="trim-cut",
+            )
+        )
+        _add_scissors(
+            dwg,
+            frame,
+            cut_x + trim_offset,
+            margin + tile_h * 0.25,
+            90.0,
+            trim_color,
+        )
+    if row_index < rows - 1:
+        cut_y = margin + tile_h
+        frame.add(
+            dwg.line(
+                start=(round(margin, 3), round(cut_y, 3)),
+                end=(round(margin + tile_w, 3), round(cut_y, 3)),
+                stroke=trim_color,
+                stroke_width=0.3,
+                stroke_dasharray="3,2",
+                class_="trim-cut",
+            )
+        )
+        _add_scissors(
+            dwg,
+            frame,
+            margin + tile_w * 0.25,
+            cut_y + trim_offset,
+            0.0,
+            trim_color,
+        )
+
     top_baseline = max(2.5, margin * 0.55)
     frame.add(
         dwg.text(

@@ -165,3 +165,11 @@ sheet.save_dxf("cut_only.dxf", include_text=False)
 
 The DXF intentionally contains no dimensions, table or metadata block; it is
 meant for laser cutters, plotters and CAM.
+
+### Trim guides when taping pages
+
+Every tiled page that has a neighbour on its right or bottom edge includes a
+dashed trim guide connecting the registration crosses on that edge, with a
+small scissors symbol. Cut along that line on the page before overlapping it
+with the next page's left/top registration crosses; each shared seam has one
+guide, so only one of the two paper margins needs to be removed.
