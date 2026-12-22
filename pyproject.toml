@@ -1,6 +1,6 @@
 [project]
 name = "myog-patterns"
-version = "0.0.13"
+version = "0.0.14"
 description = "Pattern drafting helpers for MYOG projects (tents, tarps, bags)"
 readme = "README.md"
 license = "MIT"

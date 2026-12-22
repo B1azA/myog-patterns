@@ -228,3 +228,20 @@ sheet.save("tarp.svg")
 
 See `examples/05_tarp_catenary.py`, `examples/08_metadata_on_fold.py` and
 `examples/21_manual_layouts.py`.
+
+
+## Fixed sheet size
+
+Pass explicit `width` and `height` to `Sheet(...)` to lock the page size instead
+of growing around the placed pieces. Coordinates passed to `sheet.add(...,
+position=(x, y))` then position the piece from the paper's top-left corner and
+content outside the sheet is clipped in SVG, PDF and DXF exports.
+
+```python
+sheet = Sheet(width=210, height=297)  # A4 in millimetres (project unit)
+sheet.add(panel, position=(10, 10))
+sheet.save("a4_sheet.svg")
+```
+
+`sheet._layout()` still returns the fixed dimensions, so tiled printing and
+exports use the same page bounds.

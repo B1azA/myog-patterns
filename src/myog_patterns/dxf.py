@@ -150,6 +150,33 @@ def sheet_to_dxf(
 
     writer = _DxfWriter(unit)
     writer.header()
+    clip_rect = (
+        (0.0, 0.0, float(sheet_width), float(sheet_height))
+        if sheet.fixed_width is not None
+        else None
+    )
+    if clip_rect is not None:
+        from .tiling import _clip_polyline, _clip_segment
+
+    def add_line(layer: str, start, end) -> None:
+        if clip_rect is not None:
+            clipped = _clip_segment(start, end, clip_rect)
+            if clipped is None:
+                return
+            start, end = clipped
+        writer.line(
+            layer,
+            x_form(start[0]),
+            y_form(start[1]),
+            x_form(end[0]),
+            y_form(end[1]),
+        )
+
+    def inside_sheet(point) -> bool:
+        if clip_rect is None:
+            return True
+        xmin, ymin, xmax, ymax = clip_rect
+        return xmin <= point[0] <= xmax and ymin <= point[1] <= ymax
 
     for item in placed:
         result = item.result
@@ -157,6 +184,14 @@ def sheet_to_dxf(
 
         def add_polyline(layer: str, points, closed: bool) -> None:
             pts = np.asarray(points, dtype=float) + shift
+            if clip_rect is not None:
+                clipped = _clip_polyline(pts, clip_rect, closed=closed)
+                for piece in clipped:
+                    converted = np.column_stack(
+                        [piece[:, 0] / factor, (sheet_height - piece[:, 1]) / factor]
+                    )
+                    writer.polyline(layer, converted, False)
+                return
             converted = np.column_stack([pts[:, 0] / factor, (sheet_height - pts[:, 1]) / factor])
             writer.polyline(layer, converted, closed)
 
@@ -175,50 +210,27 @@ def sheet_to_dxf(
             for notch in seam.notches:
                 start = notch.point + shift - notch.normal * 2.0
                 end = notch.point + shift + notch.normal * 2.0
-                writer.line(
-                    "SEAM",
-                    x_form(start[0]),
-                    y_form(start[1]),
-                    x_form(end[0]),
-                    y_form(end[1]),
-                )
+                add_line("SEAM", start, end)
         if sheet.show_notches:
             notch_lists = [result.notches] + [hole.notches for hole in result.holes]
             for notches in notch_lists:
                 for notch in notches:
                     start = notch.point + shift - notch.normal * sheet.notch_overhang
                     end = notch.point + shift + notch.normal * (notch.allowance + sheet.notch_overhang)
-                    writer.line(
-                        "NOTCH",
-                        x_form(start[0]),
-                        y_form(start[1]),
-                        x_form(end[0]),
-                        y_form(end[1]),
-                    )
+                    add_line("NOTCH", start, end)
         if sheet.show_darts:
             for dart in result.darts:
                 center = dart.center + shift
                 apex = dart.apex + shift
                 for opening in (dart.point_a + shift, dart.point_b + shift):
-                    writer.line(
-                        "DART",
-                        x_form(opening[0]),
-                        y_form(opening[1]),
-                        x_form(apex[0]),
-                        y_form(apex[1]),
-                    )
-                writer.line(
-                    "DART",
-                    x_form(center[0]),
-                    y_form(center[1]),
-                    x_form(apex[0]),
-                    y_form(apex[1]),
-                )
+                    add_line("DART", opening, apex)
+                add_line("DART", center, apex)
         if include_text:
             low, high = result.bounds
             center_x = 0.5 * float(low[0] + high[0]) + shift[0]
             center_y = 0.5 * float(low[1] + high[1]) + shift[1]
-            writer.text("LABEL", x_form(center_x), y_form(center_y), 4.0 / factor, result.label)
+            if inside_sheet((center_x, center_y)):
+                writer.text("LABEL", x_form(center_x), y_form(center_y), 4.0 / factor, result.label)
             for annotation in result.annotations:
                 width = max(len(annotation.text), 1) * annotation.size * 0.62
                 if annotation.anchor == "middle":
@@ -230,6 +242,8 @@ def sheet_to_dxf(
                 angle = np.radians(float(annotation.rotation))
                 x_mm = float(annotation.point[0] + shift[0]) + math.cos(angle) * offset
                 y_mm = float(annotation.point[1] + shift[1]) + math.sin(angle) * offset
+                if not inside_sheet((x_mm, y_mm)):
+                    continue
                 writer.text(
                     "LABEL",
                     x_form(x_mm),

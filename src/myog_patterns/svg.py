@@ -103,6 +103,8 @@ class Sheet:
     def __init__(
         self,
         *,
+        width: float | None = None,
+        height: float | None = None,
         margin: float | None = None,
         gap: float | None = None,
         columns: int | None = None,
@@ -136,6 +138,17 @@ class Sheet:
             raise ValueError("columns must be a positive integer or None")
         if not math.isfinite(overhang_mm) or overhang_mm < 0.0:
             raise ValueError("notch_overhang must be a non-negative length")
+        if (width is None) != (height is None):
+            raise ValueError("width and height must both be provided for a fixed-size sheet")
+        fixed_width = None if width is None else to_mm(width)
+        fixed_height = None if height is None else to_mm(height)
+        if fixed_width is not None:
+            if not math.isfinite(fixed_width) or fixed_width <= 0.0:
+                raise ValueError("sheet width must be a positive length")
+            if not math.isfinite(fixed_height) or fixed_height <= 0.0:
+                raise ValueError("sheet height must be a positive length")
+        self.fixed_width = fixed_width
+        self.fixed_height = fixed_height
         self.margin = margin_mm
         self.gap = gap_mm
         self.columns = columns
@@ -278,12 +291,23 @@ class Sheet:
             max_x = max(max_x, spec.x + extent_width)
             max_y = max(max_y, spec.y + extent_height)
 
-        # Explicit x/y are measured from a fixed logical content origin; the sheet
-        # grows in all directions when placements are negative and content is
-        # shifted inside the margins.
+        # Explicit x/y are measured from a fixed logical content origin; on an
+        # auto-sized sheet the content grows in all directions when placements
+        # are negative and is shifted inside the margins. On a fixed-size sheet
+        # (0, 0) is the top-left corner of the paper and anything outside is clipped.
         content_width = max_x - min_x
         content_height = max_y - min_y
         placed: list[_Placed] = []
+        if self.fixed_width is not None:
+            assert self.fixed_height is not None
+            for oriented, low, high, x_mm, y_mm in prepared:
+                shift = np.array(
+                    [x_mm - float(low[0]), y_mm - float(low[1])],
+                    dtype=float,
+                )
+                placed.append(_Placed(result=oriented, shift=shift, low=low, high=high))
+            return placed, self.fixed_width, self.fixed_height, content_width, content_height
+
         for oriented, low, high, x_mm, y_mm in prepared:
             shift = np.array(
                 [
@@ -309,6 +333,9 @@ class Sheet:
         """
         count = len(self._results)
         if count == 0:
+            if self.fixed_width is not None:
+                assert self.fixed_height is not None
+                return [], self.fixed_width, self.fixed_height, 0.0, 0.0
             raise ValueError("Sheet has no pieces; call add() first")
         if self.manual_layout:
             return self._manual_layout()
@@ -361,7 +388,11 @@ class Sheet:
             placed.append(_Placed(result=result, shift=shift, low=low, high=high))
 
         footer = self._calibration_size() if self.calibration_square else 0.0
-        if footer > 0.0:
+        if self.fixed_width is not None:
+            assert self.fixed_height is not None
+            sheet_width = self.fixed_width
+            sheet_height = self.fixed_height
+        elif footer > 0.0:
             sheet_height = self.margin + content_height + self.gap + footer + self.margin
         else:
             sheet_height = self.margin * 2.0 + content_height
@@ -378,11 +409,22 @@ class Sheet:
             viewBox=f"0 0 {sheet_width:.2f} {sheet_height:.2f}",
         )
         dwg.set_desc(title=self.title or "myog_patterns pattern sheet")
+        fixed = self.fixed_width is not None
+        clip_id = "sheet-clip" if fixed else None
+        if fixed:
+            dwg.attribs["overflow"] = "hidden"
+            clip = dwg.clipPath(id=clip_id)
+            clip.add(dwg.rect(insert=(0, 0), size=(sheet_width, sheet_height)))
+            dwg.defs.add(clip)
 
         for item in placed:
-            self._draw_piece(dwg, item)
-        if self.calibration_square:
-            self._draw_footer(dwg, self.margin + content_height + self.gap)
+            self._draw_piece(dwg, item, clip_path=f"url(#{clip_id})" if clip_id else None)
+        if self.calibration_square and (placed or not fixed):
+            if fixed:
+                footer_top = sheet_height - self.margin - self._calibration_size()
+            else:
+                footer_top = self.margin + content_height + self.gap
+            self._draw_footer(dwg, footer_top)
         return dwg
 
     def to_svg(self) -> str:
@@ -493,10 +535,12 @@ class Sheet:
         """Write the overview table as JSON (see `Sheet.overview`)."""
         return self.overview(fabric_width=fabric_width, **kwargs).save_json(path)
 
-    def _draw_piece(self, dwg: svgwrite.Drawing, item: _Placed) -> None:
+    def _draw_piece(self, dwg: svgwrite.Drawing, item: _Placed, *, clip_path: str | None = None) -> None:
         result = item.result
         shift = item.shift
         group = dwg.g(id=result.name)
+        if clip_path:
+            group.attribs["clip-path"] = clip_path
         cut = [(float(x), float(y)) for x, y in result.cut + shift]
         stitch = [(float(x), float(y)) for x, y in result.stitch + shift]
         shape = dwg.polygon if result.closed else dwg.polyline

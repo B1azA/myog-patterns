@@ -96,7 +96,9 @@ sheet.save("pattern.svg")
 - **SVG sheet and manual placement**: grid layout or explicit
   `sheet.add(piece, position=(x, y), rotation=..., mirror=...)` placements
   (negative X/Y allowed; the sheet grows in all directions around the logical
-  origin), cut line, dashed stitch line, metadata block, notches, optional annotations,
+  origin), or a fixed-size sheet with `Sheet(width=..., height=...)` where
+  `(0, 0)` is the paper top-left corner and anything outside the sheet is
+  clipped from SVG/PDF/DXF output, cut line, dashed stitch line, metadata block, notches, optional annotations,
   edge labels, length table, grainline arrow, optional point labels and a
   calibration square.
 - **Piece spec**: `Piece.to_spec()` / `Piece.from_spec()` and `build_from_spec()`
